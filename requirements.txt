@@ -1,0 +1,32 @@
+# Core Application & CLI
+pydantic>=2.7.0
+pydantic-settings>=2.2.0
+pyyaml>=6.0.1
+python-dotenv>=1.0.1
+typer[all]>=0.12.0
+rich>=13.7.0
+
+# Database & ORM
+sqlmodel>=0.0.16
+sqlalchemy>=2.0.29
+
+# AI & LLM Orchestration
+litellm>=1.35.0
+google-genai>=0.1.1
+openai>=1.20.0
+
+# Browser Automation & Web Scraping
+playwright>=1.43.0
+playwright-stealth>=1.0.6
+beautifulsoup4>=4.12.3
+lxml>=5.2.1
+httpx>=0.27.0
+python-jobspy>=1.1.50
+
+# Email & Interview Scheduling
+google-api-python-client>=2.125.0
+google-auth-httplib2>=0.2.0
+google-auth-oauthlib>=1.2.0
+
+# Notifications
+python-telegram-bot>=21.1.1

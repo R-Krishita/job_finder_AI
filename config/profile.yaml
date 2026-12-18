@@ -1,0 +1,230 @@
+# Candidate Master Profile for Job Finder & Auto-Applier AI
+
+personal_info:
+  full_name: "Krishita Haresh Ravat"
+  email: "krishita1829.work@gmail.com"
+  phone: "+91 9372288406"
+  city: "Mumbai"
+  country: "India"
+  headline: "Machine Learning Engineer | Applied Deep Learning | Time-Series ML"
+  about: >
+    Machine Learning Engineer focused on applied deep learning, time-series prediction,
+    and geospatial machine learning. Experienced in developing predictive models, working
+    with satellite remote-sensing data, evaluating models, and integrating ML systems into
+    full-stack applications.
+  linkedin: "https://www.linkedin.com/in/krishita-haresh-ravat"
+  github: "https://github.com/R-Krishita"
+  portfolio: "https://krishita-ravat-portfolio.vercel.app/"
+
+job_preferences:
+  # Flexible search/matching hints (AI reads title + description to judge fit, not rigid exact matches)
+  flexible_matching: true
+  employment_types:
+    - "Full-time"
+  role_intent: >
+    Full-time entry-level or junior roles in Machine Learning, Applied Deep Learning,
+    AI Engineering, Data Science, Data Analytics, Geospatial/Time-Series ML, Python/FastAPI
+    Backend, or MERN Stack / Full-Stack Web Development. Open to any job title whose
+    responsibilities match these skills.
+  target_titles:
+    - "Machine Learning Engineer"
+    - "Applied Deep Learning Engineer"
+    - "Data Scientist"
+    - "AI Engineer"
+    - "Geospatial ML Engineer"
+    - "Data Analyst"
+    - "Python Developer"
+    - "MERN Stack Developer"
+    - "Web Developer"
+  # Ordered by priority: Ahmedabad first, then Mumbai (flexible for strong fits elsewhere)
+  preferred_locations:
+    - "Ahmedabad"
+    - "Mumbai"
+    - "Remote"
+    - "Pune"
+    - "Bengaluru"
+  work_modes:
+    - "Hybrid"
+    - "Onsite"   # WFO
+    - "Remote"   # WFH
+  min_experience_years: 0.0
+  max_experience_years: 2.0
+  current_ctc_lpa: null       # Internship concluding Dec 2026
+  expected_min_ctc_lpa: 5     # Minimum expected CTC in LPA
+  currency: "INR"
+  notice_period_days: 0       # Immediate joiner (ISRO internship: June 2026 – Dec 2026)
+  serving_notice: false
+  open_to_relocation: true
+
+work_authorization:
+  citizenship: "India"
+  requires_visa_sponsorship: false
+  authorized_to_work_in:
+    - "India"
+
+skills:
+  languages:
+    - "Python"
+    - "SQL"
+    - "JavaScript"
+    - "C"
+    - "PHP"
+    - "HTML5"
+    - "CSS"
+  ml_dl:
+    - "PyTorch"
+    - "Scikit-learn"
+    - "TensorFlow"
+    - "Random Forest"
+    - "LSTM"
+    - "Continuous-Time GRU (CT-GRU)"
+    - "CNN-GRU"
+    - "U-Net"
+    - "SVM"
+    - "Time Series Prediction"
+    - "Feature Engineering"
+    - "Model Evaluation"
+    - "Optuna"
+    - "Class-Imbalance Handling"
+    - "Cross-Validation"
+  data_scientific:
+    - "Pandas"
+    - "NumPy"
+    - "SciPy"
+    - "Polars"
+    - "Parquet"
+    - "Matplotlib"
+  geospatial:
+    - "Sentinel-1/2"
+    - "NDVI/SAR Time-Series Analysis"
+    - "Google Earth Engine (GEE)"
+    - "GeoTIFF Processing"
+    - "Vegetation and SAR Indices"
+  frameworks:
+    - "FastAPI"
+    - "React.js"
+    - "Node.js"
+    - "Express.js"
+  databases:
+    - "MySQL"
+    - "MongoDB"
+  visualization_tools:
+    - "Tableau"
+    - "Power BI"
+  devops_cloud:
+    - "GCP"
+    - "Docker"
+    - "Vercel"
+    - "Firebase Auth Service"
+    - "Git"
+    - "GitHub"
+
+experience:
+  - company: "Space Applications Centre (SAC), ISRO"
+    title: "Research Intern (Machine Learning)"
+    location: "Ahmedabad, India"
+    start_date: "2026-06"
+    end_date: "2026-12"
+    current: false
+    highlights:
+      - "Built an end-to-end crop harvest detection and prediction pipeline (heuristic engine to Random Forest to LSTM) using Sentinel-2 NDVI and Sentinel-1 SAR across 5 districts and 5 years of data (2021–2025), with Anand, Gujarat as the primary study area."
+      - "Developed a Random Forest harvest classifier achieving AUC 0.93 and F1 0.88 on held-out 2025 data."
+      - "Developed an Optuna-tuned LSTM (RMSE 8.8 days, MAE 6.2 days, R^2 0.54) to predict harvest timing 30–45 days in advance."
+      - "Addressed monsoon cloud gaps with SAR-derived indices and scaled processing to ~100 sq km using Polars and batch Parquet workflows."
+    tech_stack: ["Python", "PyTorch", "Polars", "Parquet", "Random Forest", "LSTM", "Optuna", "Sentinel-1", "Sentinel-2"]
+
+education:
+  - degree: "Bachelor of Technology in Computer Engineering"
+    institution: "Shah & Anchor Kutchhi Engineering College (SAKEC), Chembur, University of Mumbai"
+    location: "Mumbai, India"
+    start_year: 2022
+    graduation_year: 2026
+    gpa: "8.56 / 10.0"
+
+  - degree: "AISSCE (Class XII)"
+    institution: "D.A.V. International School, Kharghar"
+    location: "Navi Mumbai, India"
+    start_year: 2021
+    graduation_year: 2022
+    gpa: "87.2%"
+
+projects:
+  - name: "Solar Flare Forecasting"
+    role_or_type: "Major Project"
+    tech_stack: ["Python", "PyTorch", "CT-GRU", "Time-Series", "SDO/HMI SHARP", "FastAPI", "React.js"]
+    highlights:
+      - "Built a physics-informed time-to-event model using a Continuous-Time GRU and Log-Normal AFT loss to predict >=M-class flares within 24 hours from SDO/HMI SHARP vector magnetograms using high-energy-density masking and 13 physical features."
+      - "Achieved TSS 0.912, AUC-ROC 0.988, and F1 0.954 on 299 unseen active regions, outperforming GRU (TSS 0.893) and LSTM (0.743) baselines."
+      - "Diagnosed ~0.50 X-class AUC in the Semester 7 CNN-GRU prototype due to class imbalance and integrated the final model into StellarSynth, a React/FastAPI space-weather platform."
+
+  - name: "Vyaas – AI-Powered Crop Yield Prediction"
+    role_or_type: "Full-Stack ML Project"
+    tech_stack: ["Python", "Random Forest", "FastAPI", "Model Evaluation", "Vercel"]
+    highlights:
+      - "Built and deployed a full-stack crop recommendation system using Random Forest with live Agmarknet market-price integration."
+      - "Deployed on Vercel with modular ML APIs for scalable inference."
+
+  - name: "Financial Literacy Assistant"
+    role_or_type: "Hackathon"
+    tech_stack: ["HTML5", "Vanilla CSS", "Firebase Auth Service", "GCP"]
+    highlights:
+      - "Developed and deployed an end-to-end AI assistant within a constrained hackathon window, building a secure and accessible system aligned with production constraints."
+      - "Achieved an 85.46% evaluation score (97.5% security, 98.75% accessibility)."
+
+  - name: "HappyLife — Doctor Appointment Management System"
+    role_or_type: "Full-Stack Web Project"
+    tech_stack: ["HTML", "CSS", "PHP", "MySQL"]
+    highlights:
+      - "Built an online appointment management system with administrative, doctor, and patient modules."
+      - "Implemented appointment scheduling, data validation, and user access controls."
+
+  - name: "Workout Routine Generator"
+    role_or_type: "MERN Stack Project"
+    tech_stack: ["MongoDB", "Express.js", "React.js", "Node.js"]
+    highlights:
+      - "Built a personalized workout planning application with a responsive frontend and MongoDB-backed API for dynamic routine generation."
+      - "Worked on database structuring, API optimization, and frontend-backend integration."
+
+publications:
+  - title: "Efficient Deep Learning Approach for Brain Tumor Detection and Segmentation Using Random Forest in U-Net over SVM"
+    role: "First Author"
+    venue: "Journal of Information Systems Engineering and Management"
+    published_date: "2025-07-09"
+    summary: "Comparative analysis of Random Forest and SVM for MRI-based brain-tumor classification; contributed to dataset preprocessing, model evaluation, and benchmarking, achieving 87.5% classification accuracy and a 0.70 segmentation Dice coefficient."
+
+positions_of_responsibility:
+  - organization: "SAKEC AICTE IDEALab"
+    role: "President (previously Campus Ambassador)"
+    start_date: "2025-05"
+    end_date: "2026-05"
+    highlights:
+      - "As Campus Ambassador, coordinated a 30-member student team and faculty team to execute the IDEALab inauguration, marking the club's official launch."
+      - "Promoted to President and established foundational governance, drafting rules and operational structure with a 25-member cross-functional team across 10 skilling programs, ideation workshops, and faculty development initiatives."
+
+  - organization: "Computer Society of India (CSI) – SAKEC"
+    role: "Website Team Co-Head"
+    start_date: "2023-09"
+    end_date: "2024-06"
+    highlights:
+      - "Collaborated with leads on platform scalability, maintenance, and deployment of new features."
+      - "Led debugging, code optimization, and user-interface refinement to improve usability and performance."
+
+screening_answers:
+  total_experience_years: 0.5
+  relevant_python_experience: 2.0
+  relevant_ml_experience: 1.5
+  relevant_sql_experience: 1.5
+  relevant_web_experience: 1.5
+  highest_qualification: "Bachelor of Technology in Computer Engineering"
+  graduation_year: 2026
+  cgpa: 8.56
+  class_12_percentage: 87.2
+  has_gap_in_education: false
+  has_active_backlogs: false
+  willing_to_undergo_background_check: true
+  ready_to_work_hybrid: true
+  primary_technical_strengths: "Python, SQL, PyTorch, TensorFlow, Scikit-learn, Polars, Parquet, Optuna, CT-GRU, LSTM, FastAPI, Geospatial/Time-Series ML (Sentinel-1/2, GEE), MERN Stack, Tableau, Power BI, and GCP."
+
+company_blacklist:
+  - "Spam Staffing Agency"
+  - "Unpaid Internship Corp"
