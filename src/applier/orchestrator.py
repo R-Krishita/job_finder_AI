@@ -293,8 +293,11 @@ class ApplicationOrchestrator:
 
     @staticmethod
     def _needs_browser_for_apply(job: Job) -> bool:
-        """Return False when Naukri listings are routed straight to Telegram Visit/Submitted/Drop cards."""
-        if job.platform.lower() == "naukri" and settings.NAUKRI_DIRECT_HANDOFF:
+        """Return False for Naukri (when NAUKRI_DIRECT_HANDOFF=True) and aggregator portals without Playwright forms."""
+        p = (job.platform or "").lower()
+        if p == "naukri" and settings.NAUKRI_DIRECT_HANDOFF:
+            return False
+        if p in ("google", "glassdoor"):
             return False
         return True
 

@@ -1,13 +1,13 @@
 # AI Job Finder, Auto-Applier, Cold Outreach & Interview Orchestrator
 
-An end-to-end AI job search orchestrator that discovers matching roles across **LinkedIn**, **Naukri**, and **Indeed**, scores fit against your profile, automates Playwright applications with human-in-the-loop Telegram controls, drafts and sends personalized HR cold emails, monitors Gmail over IMAP for interview invites and bounces, syncs interviews via `.ics` Calendar invites, and delivers **1-week advance interview prep packets**.
+An end-to-end AI job search orchestrator that discovers matching roles across **LinkedIn**, **Naukri**, **Indeed**, **Google Jobs**, and **Glassdoor**, scores fit against your profile, automates Playwright applications with human-in-the-loop Telegram controls, drafts and sends personalized HR cold emails, monitors Gmail over IMAP for interview invites and bounces, syncs interviews via `.ics` Calendar invites, and delivers **1-week advance interview prep packets**.
 
 ---
 
 ## Key Features
 
 1. **Multi-Platform Job Discovery (`discover`)**
-   - Scrapes **LinkedIn**, **Naukri** (API + Playwright stealth fallback), and **Indeed** (`src/discovery/`).
+   - Scrapes **LinkedIn**, **Naukri** (API + Playwright stealth fallback), **Indeed**, **Google Jobs**, and **Glassdoor** (`src/discovery/`).
    - Flexible location/title matching (`config/profile.yaml`) with automated filtering to exclude internships, faculty/teaching/mentor roles, IT infra/admin roles, and video creator roles.
 
 2. **AI Fit Evaluator & Resume Tailoring (`evaluate`)**

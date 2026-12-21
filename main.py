@@ -37,7 +37,7 @@ def login():
 
 @app.command()
 def discover(limit: int = 50):
-    """Scan Naukri, LinkedIn, and Indeed for matching opportunities."""
+    """Scan Naukri, LinkedIn, Indeed, Google Jobs, and Glassdoor for matching opportunities."""
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
     discovery_engine = JobDiscoveryEngine(profile)
     console.print("[bold blue]Starting job discovery scan across platforms...[/bold blue]")
@@ -92,7 +92,7 @@ def _run_hunt_pipeline(
     auto: bool = False,
 ) -> dict:
     """Run one complete discover -> evaluate -> apply -> outreach cycle."""
-    console.print("[bold blue][1/4] Discovering jobs across Naukri, LinkedIn & Indeed...[/bold blue]")
+    console.print("[bold blue][1/4] Discovering jobs across Naukri, LinkedIn, Indeed, Google Jobs & Glassdoor...[/bold blue]")
     discovery_engine = JobDiscoveryEngine(profile)
     disc_summary = discovery_engine.run_discovery(limit_per_source=limit)
     console.print(

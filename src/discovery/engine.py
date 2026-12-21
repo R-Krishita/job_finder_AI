@@ -25,6 +25,8 @@ class JobDiscoveryEngine:
             "naukri": NaukriScraper(),
             "linkedin": MultiPlatformScraper("linkedin"),
             "indeed": MultiPlatformScraper("indeed"),
+            "google": MultiPlatformScraper("google"),
+            "glassdoor": MultiPlatformScraper("glassdoor"),
         }
 
     def _is_blacklisted(self, company_name: str) -> bool:

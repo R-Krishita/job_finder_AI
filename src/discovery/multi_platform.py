@@ -18,12 +18,13 @@ def _clean_str(val) -> str:
 
 class MultiPlatformScraper(BaseJobScraper):
     """
-    Scraper for LinkedIn and Indeed via python-jobspy.
+    Scraper for LinkedIn, Indeed, Google Jobs, and Glassdoor via python-jobspy
+    (plus authenticated Playwright fallback for LinkedIn).
     """
 
     def __init__(self, platform: str):
         super().__init__(platform_name=platform)
-        self.site_name = "linkedin" if platform == "linkedin" else "indeed"
+        self.site_name = platform.lower()
 
     def search_jobs(
         self,
@@ -44,17 +45,25 @@ class MultiPlatformScraper(BaseJobScraper):
             if any(us in loc_lower for us in ["usa", "united states", "san francisco", "new york", "seattle", "austin"]):
                 country = "USA"
 
-            scraped = scrape_jobs(
-                site_name=[self.site_name],
-                search_term=search_term,
-                location=location,
-                results_wanted=limit,
-                hours_old=72,
-                country_indeed=country,
-            )
+            scrape_kwargs = {
+                "site_name": [self.site_name],
+                "search_term": search_term,
+                "location": location,
+                "results_wanted": limit,
+                "hours_old": 72,
+                "country_indeed": country,
+            }
+            if self.site_name == "google":
+                scrape_kwargs["google_search_term"] = f"{search_term} jobs in {location}"
+
+            scraped = scrape_jobs(**scrape_kwargs)
             for _, row in scraped.iterrows():
                 job_url = _clean_str(row.get("job_url"))
                 direct_url = _clean_str(row.get("job_url_direct"))
+                title_val = _clean_str(row.get("title"))
+                if not title_val or not (job_url or direct_url):
+                    continue
+                company_val = _clean_str(row.get("company")) or "Unknown Company"
                 ext_id = _clean_str(row.get("id")) or f"{self.platform_name}_{hash(job_url)}"
                 loc_text = _clean_str(row.get("location")) or location
                 wfh_type = _clean_str(row.get("work_from_home_type"))
@@ -92,8 +101,8 @@ class MultiPlatformScraper(BaseJobScraper):
                 job = Job(
                     platform=self.platform_name,
                     external_job_id=f"{self.platform_name}_{ext_id}",
-                    title=_clean_str(row.get("title")),
-                    company=_clean_str(row.get("company")),
+                    title=title_val,
+                    company=company_val,
                     location=loc_text,
                     work_mode=work_mode,
                     salary_raw=salary_raw,
