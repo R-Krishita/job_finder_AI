@@ -88,7 +88,7 @@ Useful flags:
 ### Individual CLI Commands
 ```powershell
 # Pipeline steps
-.\.venv\Scripts\python.exe main.py discover --limit 15
+.\.venv\Scripts\python.exe main.py discover --limit 50
 .\.venv\Scripts\python.exe main.py evaluate
 .\.venv\Scripts\python.exe main.py apply --batch 5
 .\.venv\Scripts\python.exe main.py outreach

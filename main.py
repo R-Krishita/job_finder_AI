@@ -36,7 +36,7 @@ def login():
 
 
 @app.command()
-def discover(limit: int = 15):
+def discover(limit: int = 50):
     """Scan Naukri, LinkedIn, and Indeed for matching opportunities."""
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
     discovery_engine = JobDiscoveryEngine(profile)
@@ -78,7 +78,7 @@ def _evaluate_unprocessed_jobs(profile: CandidateProfile) -> tuple[int, int]:
 
 def _run_hunt_pipeline(
     profile: CandidateProfile,
-    limit: int = 15,
+    limit: int = 50,
     batch: int = 5,
     auto: bool = False,
 ) -> dict:
@@ -758,7 +758,7 @@ def telegram_bot(
 
 @app.command()
 def autopilot(
-    limit: int = typer.Option(15, help="Max jobs to discover per platform per hunt cycle"),
+    limit: int = typer.Option(50, help="Max jobs to discover per platform per hunt cycle"),
     batch: int = typer.Option(5, help="Max queued applications to process per hunt cycle"),
     hunt_hours: float = typer.Option(6.0, help="Hours between automatic hunt cycles (0 = startup hunt only)"),
     auto: bool = typer.Option(False, help="Auto-submit applications without pausing for review"),

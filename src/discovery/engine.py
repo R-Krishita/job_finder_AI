@@ -47,7 +47,7 @@ class JobDiscoveryEngine:
             return True
         return False
 
-    def run_discovery(self, limit_per_source: int = 20) -> Dict[str, Any]:
+    def run_discovery(self, limit_per_source: int = 50) -> Dict[str, Any]:
         """Execute flexible discovery across Naukri, LinkedIn, and Indeed for priority locations."""
         titles = self.profile.job_preferences.target_titles
         locations = self.profile.job_preferences.preferred_locations
