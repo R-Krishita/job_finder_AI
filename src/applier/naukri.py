@@ -76,7 +76,17 @@ class NaukriApplier:
         try:
             logger.info(f"Navigating to Naukri job: {job.job_url}")
             page.goto(job.job_url, timeout=30000, wait_until="domcontentloaded")
-            self.browser_mgr.human_delay(2.0, 3.5)
+            self.browser_mgr.human_delay(2.5, 4.5)
+
+            page_title_low = (page.title() or "").lower()
+            if "access denied" in page_title_low:
+                screenshot = self.browser_mgr.capture_screenshot(page, f"naukri_blocked_{job.external_job_id}")
+                return {
+                    "status": "NEEDS_HUMAN",
+                    "screenshot": screenshot,
+                    "reason": "Naukri rate-limited / Access Denied in automated browser — visit link to apply manually.",
+                    "qa_log": qa_log,
+                }
 
             gate = detect_human_gate(page)
             if gate:
@@ -102,7 +112,13 @@ class NaukriApplier:
 
             apply_btn = page.locator("button#apply-button, button:has-text('Apply')")
             if not apply_btn.count():
-                return {"status": "FAILED", "reason": "Apply button not found on Naukri page.", "qa_log": qa_log}
+                screenshot = self.browser_mgr.capture_screenshot(page, f"naukri_no_btn_{job.external_job_id}")
+                return {
+                    "status": "NEEDS_HUMAN",
+                    "screenshot": screenshot,
+                    "reason": "Apply button not found on Naukri page (visit link to check/apply manually).",
+                    "qa_log": qa_log,
+                }
 
             # In semi-autonomous mode before clicking instant 1-click Apply, capture preview if no chatbot
             if not auto_submit:

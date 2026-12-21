@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     SMTP_APP_PASSWORD: str = Field(default="")
 
     # Browser Automation
-    HEADLESS_BROWSER: bool = False
+    HEADLESS_BROWSER: bool = True
+    NAUKRI_DIRECT_HANDOFF: bool = True
     USER_DATA_DIR: str = "./browser_sessions/chrome_profile"
 
     # Optional Platform Credentials (used only if persistent session expires; local .env only)

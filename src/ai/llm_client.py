@@ -91,6 +91,9 @@ def complete_llm(
     """
     import litellm
     litellm.drop_params = True
+    litellm.suppress_debug_info = True
+    for noisy_logger in ("LiteLLM", "LiteLLM Proxy", "LiteLLM Router"):
+        logging.getLogger(noisy_logger).setLevel(logging.ERROR)
 
     candidates = _candidate_models()
     if not candidates:

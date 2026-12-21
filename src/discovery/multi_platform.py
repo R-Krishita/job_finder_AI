@@ -1,6 +1,8 @@
 import logging
 import math
+import re
 from typing import List, Optional
+from urllib.parse import quote_plus
 from src.models.job import Job
 from src.discovery.base import BaseJobScraper
 
@@ -108,4 +110,70 @@ class MultiPlatformScraper(BaseJobScraper):
         except Exception as e:
             logger.warning(f"Error scraping {self.platform_name}: {e}")
 
+        if not jobs and self.site_name == "linkedin":
+            jobs = self._search_linkedin_via_playwright(search_term, location, limit)
+
+        return jobs
+
+    def _search_linkedin_via_playwright(self, search_term: str, location: str, limit: int) -> List[Job]:
+        """Fallback to authenticated Playwright Chrome session when jobspy hits LinkedIn 429 rate limits."""
+        jobs: List[Job] = []
+        url = f"https://www.linkedin.com/jobs/search/?keywords={quote_plus(search_term)}&location={quote_plus(location)}"
+        try:
+            from playwright.sync_api import sync_playwright
+            from src.applier.browser import BrowserManager
+
+            bm = BrowserManager()
+            with sync_playwright() as pw:
+                ctx = bm.launch_persistent_context(pw)
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                bm.apply_stealth_to_page(page)
+                try:
+                    page.goto(url, timeout=30000, wait_until="domcontentloaded")
+                    bm.human_delay(2.5, 4.0)
+                    cards = page.locator("li.scaffold-layout__list-item, ul.jobs-search__results-list > li")
+                    seen_ids = set()
+                    for i in range(cards.count()):
+                        if len(jobs) >= limit:
+                            break
+                        card = cards.nth(i)
+                        try:
+                            link_el = card.locator("a[href*='/jobs/view/']").first
+                            if not link_el.count():
+                                continue
+                            href = link_el.get_attribute("href") or ""
+                            m = re.search(r"/jobs/view/(\d+)", href)
+                            if not m:
+                                continue
+                            job_id = m.group(1)
+                            if job_id in seen_ids:
+                                continue
+                            seen_ids.add(job_id)
+
+                            title = link_el.inner_text().strip().splitlines()[0]
+                            comp_el = card.locator(".artdeco-entity-lockup__subtitle, .base-search-card__subtitle").first
+                            company = comp_el.inner_text().strip() if comp_el.count() else "Unknown Company"
+                            loc_el = card.locator(".artdeco-entity-lockup__caption, .job-search-card__location").first
+                            loc_txt = loc_el.inner_text().strip() if loc_el.count() else location
+                            wmode = "Remote" if "remote" in (loc_txt + title).lower() else ("Hybrid" if "hybrid" in loc_txt.lower() else "Onsite")
+
+                            jobs.append(
+                                Job(
+                                    platform="linkedin",
+                                    external_job_id=f"linkedin_{job_id}",
+                                    title=title,
+                                    company=company,
+                                    location=loc_txt,
+                                    work_mode=wmode,
+                                    job_url=f"https://www.linkedin.com/jobs/view/{job_id}/",
+                                    is_easy_apply=True,
+                                    description=f"{title} at {company} ({loc_txt})",
+                                )
+                            )
+                        except Exception:
+                            continue
+                finally:
+                    ctx.close()
+        except Exception as e:
+            logger.warning(f"LinkedIn Playwright fallback skipped: {e}")
         return jobs

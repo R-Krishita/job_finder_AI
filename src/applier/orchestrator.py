@@ -291,6 +291,21 @@ class ApplicationOrchestrator:
         if outreach:
             results["outreach_drafted"] = results.get("outreach_drafted", 0) + 1
 
+    @staticmethod
+    def _needs_browser_for_apply(job: Job) -> bool:
+        """Return False when Naukri listings are routed straight to Telegram Visit/Submitted/Drop cards."""
+        if job.platform.lower() == "naukri" and settings.NAUKRI_DIRECT_HANDOFF:
+            return False
+        return True
+
+    def _direct_handoff_outcome(self, job: Job) -> Dict[str, Any]:
+        return {
+            "status": "EXTERNAL_APPLY",
+            "reason": f"{job.platform.title()} direct handoff — tap Visit Job Page to apply manually, then Submitted or Drop.",
+            "qa_log": {},
+            "page_text": "",
+        }
+
     def process_queue(
         self,
         max_batch: int = 5,
@@ -354,22 +369,31 @@ class ApplicationOrchestrator:
                         results["outreach_drafted"] += 1
                 return results
 
-            from playwright.sync_api import sync_playwright
+            browser_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if self._needs_browser_for_apply(job)]
+            handoff_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if not self._needs_browser_for_apply(job)]
 
-            with sync_playwright() as pw:
-                context = self.browser_mgr.launch_persistent_context(pw)
-                page = context.pages[0] if context.pages else context.new_page()
-                self.browser_mgr.apply_stealth_to_page(page)
+            for app, job, pdf_path in handoff_items:
+                results["processed"] += 1
+                outcome = self._direct_handoff_outcome(job)
+                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
 
-                try:
-                    for app, job, pdf_path in prepared:
-                        results["processed"] += 1
-                        logger.info(f"Applying via Playwright: {job.company} - {job.title} [{job.platform}]")
-                        outcome = self._run_platform_apply(page, job, pdf_path, auto_submit=should_auto_submit)
-                        self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
-                        self.browser_mgr.human_delay(2.5, 5.0)
-                finally:
-                    context.close()
+            if browser_items:
+                from playwright.sync_api import sync_playwright
+
+                with sync_playwright() as pw:
+                    context = self.browser_mgr.launch_persistent_context(pw)
+                    page = context.pages[0] if context.pages else context.new_page()
+                    self.browser_mgr.apply_stealth_to_page(page)
+
+                    try:
+                        for app, job, pdf_path in browser_items:
+                            results["processed"] += 1
+                            logger.info(f"Applying via Playwright: {job.company} - {job.title} [{job.platform}]")
+                            outcome = self._run_platform_apply(page, job, pdf_path, auto_submit=should_auto_submit)
+                            self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+                            self.browser_mgr.human_delay(4.0, 7.0)
+                    finally:
+                        context.close()
 
         return results
 
@@ -401,22 +425,31 @@ class ApplicationOrchestrator:
                 user_answers = self._load_qa_state(app).get("user_answers") or {}
                 prepared.append((app, job, pdf_path, user_answers))
 
-            from playwright.sync_api import sync_playwright
+            browser_items = [item for item in prepared if self._needs_browser_for_apply(item[1])]
+            handoff_items = [item for item in prepared if not self._needs_browser_for_apply(item[1])]
 
-            with sync_playwright() as pw:
-                context = self.browser_mgr.launch_persistent_context(pw)
-                page = context.pages[0] if context.pages else context.new_page()
-                self.browser_mgr.apply_stealth_to_page(page)
-                try:
-                    for app, job, pdf_path, user_answers in prepared:
-                        results["processed"] += 1
-                        outcome = self._run_platform_apply(
-                            page, job, pdf_path, auto_submit=True, user_answers=user_answers
-                        )
-                        self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
-                        self.browser_mgr.human_delay(2.5, 5.0)
-                finally:
-                    context.close()
+            for app, job, pdf_path, _ in handoff_items:
+                results["processed"] += 1
+                outcome = self._direct_handoff_outcome(job)
+                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+
+            if browser_items:
+                from playwright.sync_api import sync_playwright
+
+                with sync_playwright() as pw:
+                    context = self.browser_mgr.launch_persistent_context(pw)
+                    page = context.pages[0] if context.pages else context.new_page()
+                    self.browser_mgr.apply_stealth_to_page(page)
+                    try:
+                        for app, job, pdf_path, user_answers in browser_items:
+                            results["processed"] += 1
+                            outcome = self._run_platform_apply(
+                                page, job, pdf_path, auto_submit=True, user_answers=user_answers
+                            )
+                            self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+                            self.browser_mgr.human_delay(4.0, 7.0)
+                    finally:
+                        context.close()
 
         return results
 
