@@ -80,6 +80,7 @@ Useful flags:
 
 ### Telegram Bot Commands
 - `/start` or `/help` — show bot status and available commands
+- `/next [N]` (or tap **Process Next Batch**) — run the next batch of `QUEUED` applications (defaults to `5` or your `--batch` setting)
 - `/pending` — re-push active approval & cold-email drafts with fresh inline buttons
 - `/tracker` — view a summary of applications, cold emails, and interviews
 - `/hunt` — trigger a `discover -> evaluate -> apply -> outreach` cycle from Telegram

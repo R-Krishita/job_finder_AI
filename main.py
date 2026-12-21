@@ -52,27 +52,36 @@ def _evaluate_unprocessed_jobs(profile: CandidateProfile) -> tuple[int, int]:
     """Evaluate newly discovered jobs and queue ones meeting MIN_FIT_SCORE_THRESHOLD."""
     evaluator = JobFitEvaluator(profile)
     with Session(engine) as session:
-        unprocessed_jobs = session.exec(select(Job)).all()
+        existing_job_ids = set(session.exec(select(Application.job_id)).all())
+        pending_jobs = [j for j in session.exec(select(Job)).all() if j.id not in existing_job_ids]
+        total = len(pending_jobs)
         queued = 0
         discarded = 0
 
-        for job in unprocessed_jobs:
-            existing_app = session.exec(select(Application).where(Application.job_id == job.id)).first()
-            if not existing_app:
-                match = evaluator.evaluate(job)
-                if match.fit_score >= settings.MIN_FIT_SCORE_THRESHOLD and match.verdict != "DISCARD":
-                    new_app = Application(
-                        job_id=job.id,
-                        status=ApplicationStatus.QUEUED,
-                        fit_score=match.fit_score,
-                        fit_analysis=match.reasoning,
-                    )
-                    session.add(new_app)
-                    queued += 1
-                else:
-                    discarded += 1
+        if total == 0:
+            return 0, 0
 
-        session.commit()
+        console.print(f"[cyan]Evaluating {total} newly discovered job(s) against your profile...[/cyan]")
+        for idx, job in enumerate(pending_jobs, start=1):
+            match = evaluator.evaluate(job)
+            if match.fit_score >= settings.MIN_FIT_SCORE_THRESHOLD and match.verdict != "DISCARD":
+                new_app = Application(
+                    job_id=job.id,
+                    status=ApplicationStatus.QUEUED,
+                    fit_score=match.fit_score,
+                    fit_analysis=match.reasoning,
+                )
+                session.add(new_app)
+                queued += 1
+            else:
+                discarded += 1
+
+            if idx % 10 == 0 or idx == total:
+                session.commit()
+                console.print(
+                    f"[dim]  Evaluated {idx}/{total} — queued={queued}, discarded={discarded}[/dim]"
+                )
+
     return queued, discarded
 
 
@@ -83,12 +92,25 @@ def _run_hunt_pipeline(
     auto: bool = False,
 ) -> dict:
     """Run one complete discover -> evaluate -> apply -> outreach cycle."""
+    console.print("[bold blue][1/4] Discovering jobs across Naukri, LinkedIn & Indeed...[/bold blue]")
     discovery_engine = JobDiscoveryEngine(profile)
     disc_summary = discovery_engine.run_discovery(limit_per_source=limit)
+    console.print(
+        f"[green]  -> Saved {disc_summary.get('saved_to_db', 0)} job(s), filtered out {disc_summary.get('filtered_out', 0)}.[/green]"
+    )
+
+    console.print("[bold blue][2/4] Evaluating fit scores...[/bold blue]")
     queued, discarded = _evaluate_unprocessed_jobs(profile)
+    console.print(f"[green]  -> Queued {queued} matching job(s), skipped {discarded}.[/green]")
+
     orchestrator = ApplicationOrchestrator(profile)
+    console.print("[bold blue][3/4] Running auto-applier on queued roles...[/bold blue]")
     apply_res = orchestrator.process_queue(max_batch=batch, auto_submit=True if auto else None, dry_run=False)
+    console.print(f"[green]  -> Apply batch complete: {apply_res}[/green]")
+
+    console.print("[bold blue][4/4] Scraping HR contacts & drafting cold emails...[/bold blue]")
     outreach_res = orchestrator.scan_and_draft_outreach(only_queued_or_applied=True)
+    console.print(f"[green]  -> Outreach complete: {outreach_res}[/green]")
     return {
         "discovered": disc_summary.get("saved_to_db", 0),
         "filtered_out": disc_summary.get("filtered_out", 0),
@@ -337,6 +359,8 @@ def _run_telegram_service(
     monitor: bool = True,
     hunt_fn=None,
     hunt_interval_hours: float = 0.0,
+    default_batch: int = 5,
+    auto_submit: Optional[bool] = None,
 ) -> None:
     """Run dual Telegram bots (interactive approvals, edits, forms) + periodic IMAP, reminders, and optional hunts."""
     if not settings.TELEGRAM_BOT_TOKEN:
@@ -346,7 +370,7 @@ def _run_telegram_service(
     import asyncio
     import re
     import time
-    from telegram import Update
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
     from telegram.ext import (
         ApplicationBuilder,
         CallbackQueryHandler,
@@ -362,6 +386,44 @@ def _run_telegram_service(
     pending_edit_outreach: dict[str, int] = {}
     pending_interview_form: dict[str, dict] = {}
     hunt_lock = asyncio.Lock()
+    apply_lock = asyncio.Lock()
+
+    def _queued_count() -> int:
+        with Session(engine) as s:
+            return len(s.exec(select(Application.id).where(Application.status == ApplicationStatus.QUEUED)).all())
+
+    def _next_batch_markup(remaining: int, count: int) -> Optional[InlineKeyboardMarkup]:
+        if remaining <= 0:
+            return None
+        next_n = min(count, remaining)
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(f"▶️ Process Next Batch ({next_n})", callback_data=f"next_batch:{count}")]]
+        )
+
+    async def _run_next_batch(reply_fn, count: int):
+        if hunt_lock.locked() or apply_lock.locked():
+            await reply_fn("⏳ A Playwright batch or hunt is already running—please wait a moment.")
+            return
+        queued_now = await asyncio.to_thread(_queued_count)
+        if queued_now <= 0:
+            await reply_fn("✅ Queue is empty! Send /hunt to discover new matching jobs.")
+            return
+        await reply_fn(f"⏳ Processing next batch of up to {min(count, queued_now)} queued job(s) ({queued_now} total in queue)...")
+        async with apply_lock:
+            res = await asyncio.to_thread(
+                orchestrator.process_queue,
+                max_batch=count,
+                auto_submit=auto_submit,
+                dry_run=False,
+            )
+        remaining = await asyncio.to_thread(_queued_count)
+        msg = (
+            "✅ Batch complete!\n"
+            f"• Processed: {res.get('processed', 0)} | Submitted: {res.get('submitted', 0)} | "
+            f"Awaiting Approval: {res.get('awaiting_approval', 0)} | Failed: {res.get('failed', 0)}\n"
+            f"• Cold Emails Drafted: {res.get('outreach_drafted', 0)} | Remaining in Queue: {remaining}"
+        )
+        await reply_fn(msg, reply_markup=_next_batch_markup(remaining, count))
 
     def _bot_state_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
         chat_id = str(update.effective_chat.id) if update.effective_chat else "default"
@@ -377,13 +439,16 @@ def _run_telegram_service(
     async def handle_start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
             return
+        queued_now = await asyncio.to_thread(_queued_count)
         await update.message.reply_text(
             "👋 Bot is online and ready!\n\n"
             "Commands:\n"
+            "• /next [N] — Process the next batch of QUEUED applications\n"
             "• /pending — Re-send active approval & cold-email buttons\n"
             "• /tracker — View current tracker summary\n"
             "• /hunt — Run discover → evaluate → apply → outreach now\n"
-            "• /answer <id> 1=..., 2=... — Reply to screening questions"
+            "• /answer <id> 1=..., 2=... — Reply to screening questions",
+            reply_markup=_next_batch_markup(queued_now, default_batch),
         )
 
     async def handle_pending_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -401,7 +466,32 @@ def _run_telegram_service(
                 for app_rec in pending_apps:
                     job_rec = s.get(Job, app_rec.job_id)
                     if job_rec:
-                        notifier.notify_review_required(job_rec, app_rec, reason="Pending approval from /pending")
+                        notes_low = (app_rec.notes or "").lower()
+                        is_external = any(
+                            k in notes_low
+                            for k in (
+                                "external",
+                                "redirects",
+                                "no indeed apply",
+                                "no linkedin easy",
+                                "no naukri",
+                                "apply button not found",
+                                "access denied",
+                                "rate-limited",
+                                "visit link",
+                                "not reach submit",
+                                "login",
+                                "captcha",
+                            )
+                        )
+                        if is_external:
+                            notifier.notify_manual_action_required(
+                                job_rec,
+                                app_rec,
+                                reason=app_rec.notes or "External company application.",
+                            )
+                        else:
+                            notifier.notify_review_required(job_rec, app_rec, reason=app_rec.notes or "Pending approval from /pending")
                         sent_apps += 1
 
                 pending_emails = s.exec(
@@ -428,12 +518,15 @@ def _run_telegram_service(
         if not _is_authorized(update) or not update.message:
             return
 
-        def _build_summary() -> str:
+        def _build_summary() -> tuple[str, int]:
             with Session(engine) as s:
                 apps = s.exec(select(Application, Job).join(Job)).all()
                 outs = s.exec(select(ColdOutreach, Job).join(Job)).all()
                 ivs = s.exec(select(Interview)).all()
-                lines = [f"📊 Tracker Summary ({len(apps)} apps, {len(outs)} cold emails, {len(ivs)} interviews)"]
+                q_count = sum(1 for a, _ in apps if a.status == ApplicationStatus.QUEUED)
+                lines = [
+                    f"📊 Tracker Summary ({len(apps)} apps, {q_count} queued, {len(outs)} cold emails, {len(ivs)} interviews)"
+                ]
                 for idx, (a, j) in enumerate(apps[:10], 1):
                     lines.append(f"• App #{a.id} ({idx}): {j.company} — {j.title} [{a.status.value}]")
                 for idx, (o, j) in enumerate(outs[:10], 1):
@@ -441,10 +534,25 @@ def _run_telegram_service(
                 for idx, iv in enumerate(ivs[:5], 1):
                     when_txt = iv.scheduled_at.strftime("%Y-%m-%d %H:%M UTC") if iv.scheduled_at else "TBD"
                     lines.append(f"• Interview #{iv.id}: {iv.company} ({when_txt})")
-                return "\n".join(lines)
+                return "\n".join(lines), q_count
 
-        summary_txt = await asyncio.to_thread(_build_summary)
-        await update.message.reply_text(summary_txt[:4000])
+        summary_txt, q_count = await asyncio.to_thread(_build_summary)
+        await update.message.reply_text(
+            summary_txt[:4000],
+            reply_markup=_next_batch_markup(q_count, default_batch),
+        )
+
+    async def handle_next_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message:
+            return
+        count = default_batch
+        if context.args:
+            try:
+                count = max(1, min(25, int(context.args[0])))
+            except ValueError:
+                await update.message.reply_text("Usage: /next [count], e.g. `/next` or `/next 10`")
+                return
+        await _run_next_batch(update.message.reply_text, count)
 
     async def handle_hunt_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
@@ -495,6 +603,42 @@ def _run_telegram_service(
                 except Exception:
                     pass
                 await query.message.reply_text(f"⏭️ Skipped application #{target_id}.")
+            elif action == "mark_submitted" and len(parts) >= 2:
+                target_id = int(parts[1])
+                updated = orchestrator.update_application_status(
+                    target_id,
+                    ApplicationStatus.SUBMITTED,
+                    notes="Marked Submitted via Telegram after visiting site.",
+                )
+                try:
+                    await query.edit_message_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                if updated:
+                    with Session(engine) as s:
+                        j = s.get(Job, updated.job_id)
+                    label = f"{j.company} — {j.title}" if j else f"#{target_id}"
+                    await query.message.reply_text(f"✅ Marked application #{target_id} ({label}) as SUBMITTED!")
+                else:
+                    await query.message.reply_text(f"❌ Application #{target_id} not found.")
+            elif action == "drop_app" and len(parts) >= 2:
+                target_id = int(parts[1])
+                updated = orchestrator.update_application_status(
+                    target_id,
+                    ApplicationStatus.SKIPPED,
+                    notes="Dropped via Telegram after reviewing site.",
+                )
+                try:
+                    await query.edit_message_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                if updated:
+                    with Session(engine) as s:
+                        j = s.get(Job, updated.job_id)
+                    label = f"{j.company} — {j.title}" if j else f"#{target_id}"
+                    await query.message.reply_text(f"🗑️ Dropped application #{target_id} ({label}) — marked SKIPPED.")
+                else:
+                    await query.message.reply_text(f"❌ Application #{target_id} not found.")
             elif action == "send_email" and len(parts) >= 2:
                 target_id = int(parts[1])
                 await query.message.reply_text(f"⏳ Sending approved cold email #{target_id}...")
@@ -525,6 +669,13 @@ def _run_telegram_service(
                     await query.message.reply_text(f"⏭️ Skipped cold email #{target_id}.")
                 else:
                     await query.message.reply_text(f"❌ Cold email #{target_id} was not found.")
+            elif action == "next_batch":
+                count = int(parts[1]) if len(parts) >= 2 else default_batch
+                try:
+                    await query.edit_message_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                await _run_next_batch(query.message.reply_text, count)
             elif action == "status_pick" and len(parts) >= 3:
                 app_id = int(parts[1])
                 picked = parts[2]
@@ -673,6 +824,8 @@ def _run_telegram_service(
     def _register_handlers(bot_app):
         bot_app.add_handler(CommandHandler("start", handle_start_cmd))
         bot_app.add_handler(CommandHandler("help", handle_start_cmd))
+        bot_app.add_handler(CommandHandler("next", handle_next_cmd))
+        bot_app.add_handler(CommandHandler("apply", handle_next_cmd))
         bot_app.add_handler(CommandHandler("pending", handle_pending_cmd))
         bot_app.add_handler(CommandHandler("tracker", handle_tracker_cmd))
         bot_app.add_handler(CommandHandler("hunt", handle_hunt_cmd))
@@ -781,6 +934,8 @@ def autopilot(
         monitor=True,
         hunt_fn=_hunt,
         hunt_interval_hours=hunt_hours,
+        default_batch=batch,
+        auto_submit=True if auto else None,
     )
 
 

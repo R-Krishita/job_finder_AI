@@ -280,9 +280,13 @@ class NotificationDispatcher:
         markup = {
             "inline_keyboard": [
                 [
-                    {"text": f"✅ Approve #{app.id}", "callback_data": f"approve:{app.id}"},
+                    {"text": f"✅ Approve & Submit #{app.id}", "callback_data": f"approve:{app.id}"},
                     {"text": f"⏭️ Skip #{app.id}", "callback_data": f"skip:{app.id}"},
-                ]
+                ],
+                [
+                    {"text": f"📬 Already Submitted #{app.id}", "callback_data": f"mark_submitted:{app.id}"},
+                    {"text": f"🗑️ Drop #{app.id}", "callback_data": f"drop_app:{app.id}"},
+                ],
             ]
         }
         caption = (
@@ -293,7 +297,7 @@ class NotificationDispatcher:
             f"🌐 <b>Platform:</b> {_e(job.platform.upper())} | <b>Fit:</b> {app.fit_score}%\n"
             f"ℹ️ {_e(reason or 'Ready to submit.')}\n"
             f"🔗 {_e(job.job_url)}\n\n"
-            f"Approve via <code>python main.py approve {app.id}</code> or tap below."
+            f"Tap <b>Approve & Submit</b>, or if you applied/declined on the site tap <b>Already Submitted</b> / <b>Drop</b>."
         )
         self._deliver_with_optional_photo(caption, screenshot_path, reply_markup=markup)
 
@@ -342,6 +346,14 @@ class NotificationDispatcher:
             )
         )
         phone_line = f"\n📞 <b>HR Contact:</b> {_e(hr_phone)}" if hr_phone else ""
+        rows = []
+        if job.job_url and job.job_url.startswith(("http://", "https://")):
+            rows.append([{"text": "🔗 Visit Job Page", "url": job.job_url}])
+        rows.append([
+            {"text": f"✅ Submitted #{app.id}", "callback_data": f"mark_submitted:{app.id}"},
+            {"text": f"🗑️ Drop #{app.id}", "callback_data": f"drop_app:{app.id}"},
+        ])
+        markup = {"inline_keyboard": rows}
         caption = (
             f"⚠️ <b>MANUAL ACTION NEEDED (#{app.id})</b>\n\n"
             f"🏢 <b>Company:</b> {_e(job.company)}\n"
@@ -349,9 +361,10 @@ class NotificationDispatcher:
             f"📍 <b>Location:</b> {_e(job.location)} ({_e(job.work_mode)})\n"
             f"🌐 <b>Platform:</b> {_e(job.platform.upper())} | <b>Fit:</b> {app.fit_score}%\n"
             f"❗ <b>Reason:</b> {_e(reason)}{phone_line}\n"
-            f"🔗 {_e(job.job_url)}"
+            f"🔗 {_e(job.job_url)}\n\n"
+            f"Tap <b>🔗 Visit Job Page</b> to check manually, then tap <b>✅ Submitted</b> or <b>🗑️ Drop</b>."
         )
-        self._deliver_with_optional_photo(caption, screenshot_path)
+        self._deliver_with_optional_photo(caption, screenshot_path, reply_markup=markup)
 
     def notify_questions_required(
         self,
