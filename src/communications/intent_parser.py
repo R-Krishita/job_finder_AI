@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from config.settings import settings
+from src.ai.llm_client import complete_llm, has_any_llm_key
 
 logger = logging.getLogger(__name__)
 
@@ -73,13 +73,10 @@ class EmailIntentParser:
 
     def parse(self, subject: str, sender: str, body: str) -> EmailClassification:
         """Classify email intent and extract interview parameters."""
-        has_key = bool(settings.GEMINI_API_KEY or settings.OPENAI_API_KEY or settings.ANTHROPIC_API_KEY)
-        if not has_key:
+        if not has_any_llm_key():
             return self._rule_based_parse(subject, sender, body)
 
         try:
-            import litellm
-
             system_prompt = (
                 "You are an AI assistant parsing incoming emails for a job seeker. "
                 "Classify whether the email is an interview invitation, online assessment, rejection, or acknowledgement. "
@@ -103,8 +100,7 @@ Schema:
   "action_required": "<concise summary of action required>"
 }}
 """
-            res = litellm.completion(
-                model=settings.LLM_MODEL,
+            content = complete_llm(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
@@ -112,7 +108,15 @@ Schema:
                 response_format={"type": "json_object"},
                 temperature=0.1
             )
-            data = json.loads(res.choices[0].message.content)
+            cleaned = (content or "").strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+            data = json.loads(cleaned)
+            if isinstance(data, list):
+                data = next((item for item in data if isinstance(item, dict)), {})
+            if not isinstance(data, dict) or not data.get("category"):
+                raise ValueError(f"Unexpected LLM JSON structure: {type(data).__name__}")
+            data.setdefault("action_required", "Review email.")
             return EmailClassification(**data)
         except Exception as e:
             logger.warning(f"Error in LLM email parsing: {e}. Falling back to heuristic.")

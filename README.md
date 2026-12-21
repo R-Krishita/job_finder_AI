@@ -1,101 +1,131 @@
-# AI Job Finder, Auto-Applier & Interview Tracker
+# AI Job Finder, Auto-Applier, Cold Outreach & Interview Orchestrator
 
-An intelligent job application orchestration engine that automates job discovery across **Naukri**, **Indeed**, and **LinkedIn**, evaluates candidate fit using an LLM matching agent, prepares tailored resumes and screening answers, submits applications with human-in-the-loop safeguards, tracks application statuses in a database, and continuously scans incoming emails to notify you whenever an interview is scheduled.
-
----
-
-## 🌟 Key Features
-
-1. **Multi-Platform Job Discovery**:
-   - Automated ingestion from **Naukri.com**, **LinkedIn**, and **Indeed**.
-   - Filters out blacklisted companies, mismatched experience levels, and incompatible locations.
-
-2. **AI Fit Evaluator & Dynamic Resume Tailoring**:
-   - Matches candidate profile (`config/profile.yaml`) against job descriptions.
-   - Calculates fit score (0–100%) and highlights strengths and gaps.
-   - Auto-generates tailored resumes highlighting matching competencies for each company.
-
-3. **Autonomous & Semi-Autonomous Applier**:
-   - **Semi-Autonomous (Recommended)**: Fills in application forms, uploads tailored resumes, answers screening questions, captures a screenshot, and pauses for user confirmation.
-   - **Autonomous**: Automatically applies to roles exceeding the target fit threshold ($\ge 75\%$).
-   - Built-in anti-detection: persistent Chrome profile sessions, randomized delays, and daily application limits.
-
-4. **Automated Application Tracker**:
-   - Persistent SQLite/PostgreSQL storage.
-   - Tracks application lifecycle: `QUEUED` $\to$ `AWAITING_APPROVAL` $\to$ `SUBMITTED` $\to$ `INTERVIEW_SCHEDULED` $\to$ `OFFER` / `REJECTED`.
-
-5. **Inbound Email Scanner & Interview Detection**:
-   - Detects interview invitations, scheduling links (Google Meet, Zoom, MS Teams, Calendly), and coding assessments.
-   - Real-time notifications dispatched via **Telegram Bot** and formatted terminal console alerts.
+An end-to-end AI job search orchestrator that discovers matching roles across **LinkedIn**, **Naukri**, and **Indeed**, scores fit against your profile, automates Playwright applications with human-in-the-loop Telegram controls, drafts and sends personalized HR cold emails, monitors Gmail over IMAP for interview invites and bounces, syncs interviews via `.ics` Calendar invites, and delivers **1-week advance interview prep packets**.
 
 ---
 
-## 🚀 Quick Start Guide
+## Key Features
 
-### 1. Environment & Setup
-The repository comes configured with a virtual environment:
+1. **Multi-Platform Job Discovery (`discover`)**
+   - Scrapes **LinkedIn**, **Naukri** (API + Playwright stealth fallback), and **Indeed** (`src/discovery/`).
+   - Flexible location/title matching (`config/profile.yaml`) with automated filtering to exclude internships, faculty/teaching/mentor roles, IT infra/admin roles, and video creator roles.
+
+2. **AI Fit Evaluator & Resume Tailoring (`evaluate`)**
+   - Scores jobs against `config/profile.yaml` using LiteLLM (`Gemini` primary + resilient model discovery/fallback in `src/ai/llm_client.py`).
+   - Resolves or generates tailored PDF resumes per company (`src/ai/resume_tailor.py`).
+
+3. **Playwright Auto-Applier with Telegram Q&A (`apply`, `approve`, `answer`)**
+   - Runs in `semi_autonomous` (pauses with screenshot + inline **Approve / Skip** Telegram buttons before final submission) or `autonomous` mode.
+   - Uses a persistent Chrome profile (`browser_sessions/chrome_profile`) saved via `login` once (supports LinkedIn/Naukri OTP/2FA).
+   - When an application form has unresolved custom questions, sends numbered questions to Telegram so you can reply right in chat and resume automatically.
+
+4. **HR Contact Scraper & Cold Email Outreach (`outreach`, `send-outreach`, `edit-outreach`)**
+   - Extracts HR emails/phones (`src/ai/contact_extractor.py`) and checks JD application pointers before drafting natural, non-spammy cold emails with your resume PDF attached (`src/ai/cold_email.py`).
+   - Sends drafts to a dedicated Outreach Telegram bot (`OUTREACH_TELEGRAM_BOT_TOKEN`) with **Send Email**, **Edit Draft** (`subject:` / `body:` or AI tweak prompt), and **Skip** buttons.
+
+5. **Gmail IMAP Inbox Monitor & Bounce Detection (`check-emails`)**
+   - Scans Gmail read-only via `imap.gmail.com:993` using your Gmail App Password (`SMTP_EMAIL` + `SMTP_APP_PASSWORD`) — **no Google OAuth required**.
+   - Classifies `INTERVIEW_INVITATION`, `ASSESSMENT`, and `REJECTION` emails (`src/communications/email_monitor.py`, `intent_parser.py`).
+   - Automatically detects SMTP delivery bounces (`mailer-daemon`, `550 5.1.1`, `552 5.2.2 Quota exceeded`), marks outreach as `FAILED`, and notifies the Outreach bot.
+
+6. **Google Calendar Sync (`.ics`) & 1-Week Picture-Perfect Prep (`add-interview`, `check-reminders`)**
+   - Generates RFC 5545 `.ics` calendar invites (`-P7D`, `-P1D`, and `-PT1H` reminders), emails them to Gmail, and attaches them on Telegram (`src/communications/calendar_sync.py`).
+   - Generates tailored prep packets (`src/ai/interview_prep.py`) covering company/JD topics, project talking points, likely questions, smart questions to ask, and checklists—sent **1 week before** scheduled interviews.
+   - Interactive Telegram follow-up forms check in on applied companies and pending cold emails (`src/notifications/reminders.py`).
+
+---
+
+## Quick Start
+
+### 1. Environment Setup
 ```powershell
 # Activate virtual environment
 .\.venv\Scripts\Activate.ps1
 
-# Install Playwright browser binaries (when ready for browser automation)
+# Install dependencies & Playwright browser
+pip install -r requirements.txt
 playwright install chromium
 ```
 
-### 2. Configure Your Profile & Secrets
-1. **Candidate Profile**: Edit `config/profile.yaml` with your experience, tech stack, target titles, notice period, compensation, and screening question answers.
-2. **Environment Variables**: Copy `.env.example` to `.env` and fill in:
-   ```ini
-   LLM_MODEL=gemini/gemini-1.5-flash
-   GEMINI_API_KEY=your_gemini_api_key
-   TELEGRAM_BOT_TOKEN=your_bot_token
-   TELEGRAM_CHAT_ID=your_chat_id
-   APPLICATION_MODE=semi_autonomous
-   DAILY_APPLICATION_LIMIT=20
-   ```
+### 2. Configure Profile & `.env`
+1. **Candidate Profile:** Update `config/profile.yaml` with your personal details, priority locations, target roles, projects, experience, and screening answers.
+2. **Environment Variables:** Copy `.env.example` to `.env` and set:
+   - `GEMINI_API_KEY` (and optional `OPENAI_API_KEY`)
+   - `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` (Jobs/Interviews bot)
+   - `OUTREACH_TELEGRAM_BOT_TOKEN` & `OUTREACH_TELEGRAM_CHAT_ID` (Cold Email bot)
+   - `SMTP_EMAIL` & `SMTP_APP_PASSWORD` (used for both outbound cold emails and inbound Gmail IMAP scanning)
+   - Optional platform credentials (`LINKEDIN_*`, `NAUKRI_*`, `INDEED_*`)
+   - `APPLICATION_MODE=semi_autonomous`
+
+### 3. One-Time Platform Login
+```powershell
+.\.venv\Scripts\python.exe main.py login
+```
+Sign in manually (including 2FA/OTP); session cookies persist in `browser_sessions/chrome_profile`.
 
 ---
 
-## 🛠️ CLI Commands & Usage
+## Running the Orchestrator
 
-All functions are unified under `main.py`:
+### Master Command (`autopilot`)
+Run the entire system from a single command (`discover -> evaluate -> apply -> outreach` on startup and periodically every 6 hours by default, plus continuous Gmail IMAP scanning, reminder forms, and both interactive Telegram bots):
+```powershell
+.\.venv\Scripts\python.exe main.py autopilot
+```
+Useful flags:
+- `--no-hunt` — skip startup discovery/apply pass and start monitoring + Telegram bots immediately
+- `--hunt-hours 0` — run startup hunt once, then keep monitoring
+- `--limit 20 --batch 10` — customize discovery count and application batch size
+- `--auto` — auto-submit without review pause
 
-```bash
-# 1. Discover matching jobs across Naukri, LinkedIn, and Indeed
-python main.py discover --limit 20
+### Telegram Bot Commands
+- `/start` or `/help` — show bot status and available commands
+- `/pending` — re-push active approval & cold-email drafts with fresh inline buttons
+- `/tracker` — view a summary of applications, cold emails, and interviews
+- `/hunt` — trigger a `discover -> evaluate -> apply -> outreach` cycle from Telegram
+- `/answer <id> 1=..., 2=...` — supply answers to paused screening questions
 
-# 2. Evaluate discovered jobs with LLM and queue high matches
-python main.py evaluate
+### Individual CLI Commands
+```powershell
+# Pipeline steps
+.\.venv\Scripts\python.exe main.py discover --limit 15
+.\.venv\Scripts\python.exe main.py evaluate
+.\.venv\Scripts\python.exe main.py apply --batch 5
+.\.venv\Scripts\python.exe main.py outreach
 
-# 3. Process queued applications (fills forms & prepares submission)
-python main.py apply
+# Cold outreach management
+.\.venv\Scripts\python.exe main.py show-outreach 1
+.\.venv\Scripts\python.exe main.py edit-outreach 1 --instruction "Make it shorter"
+.\.venv\Scripts\python.exe main.py send-outreach 1
+.\.venv\Scripts\python.exe main.py skip-outreach 1
 
-# 4. Scan incoming emails for interview invitations and updates tracker
-python main.py check-emails
-
-# 5. Display the live tracker table and scheduled interviews
-python main.py tracker
+# Application & interview tracking
+.\.venv\Scripts\python.exe main.py tracker
+.\.venv\Scripts\python.exe main.py update-status 1 SUBMITTED --notes "Submitted manually"
+.\.venv\Scripts\python.exe main.py add-interview "Company" "2026-12-29 15:00" --role "ML Engineer" --link "https://meet.google.com/..."
+.\.venv\Scripts\python.exe main.py check-emails --days 7
+.\.venv\Scripts\python.exe main.py check-reminders
+.\.venv\Scripts\python.exe main.py telegram-bot
 ```
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
-```
+```text
 job_finder_AI/
 ├── config/
-│   ├── settings.py           # Application settings & environment configs
-│   └── profile.yaml          # Master candidate profile and screening answers
+│   ├── settings.py               # Pydantic env settings & reminder/IMAP intervals
+│   └── profile.yaml              # Candidate profile, preferences & screening answers
 ├── src/
-│   ├── models/               # SQLModel entities (Job, Application, Interview, Profile)
-│   ├── database/             # SQLite engine & CRUD helpers
-│   ├── discovery/            # Platform search adapters (Naukri, LinkedIn, Indeed)
-│   ├── ai/                   # AI Evaluator, Screening Q&A, and Resume Tailor
-│   ├── applier/              # Playwright browser manager & application orchestrator
-│   ├── communications/       # Email monitor & interview intent classifier
-│   └── notifications/        # Telegram & Console notification dispatcher
-├── .env.example              # Configuration template
-├── requirements.txt          # Project dependencies
-├── main.py                   # Unified CLI entry point
-└── job_tracker.db            # Persistent tracking database
+│   ├── models/                   # SQLModel tables: Job, Application, Interview, ColdOutreach, Profile
+│   ├── database/                 # SQLite engine, safe column migrations & CRUD helpers
+│   ├── discovery/                # LinkedIn, Naukri (API + Playwright), Indeed & multi-platform engine
+│   ├── ai/                       # LLM router, matcher, resume tailor, screening Q&A, cold email & interview prep
+│   ├── applier/                  # Stealth Chrome manager, form helper & LinkedIn/Naukri/Indeed orchestrator
+│   ├── communications/           # Gmail IMAP monitor, intent parser, SMTP sender & .ics calendar sync
+│   └── notifications/            # Dual Telegram dispatcher, interactive forms & reminder service
+├── .env.example                  # Configuration template
+├── requirements.txt              # Python dependencies
+└── main.py                       # Unified Typer CLI & Telegram/autopilot entrypoint
 ```
