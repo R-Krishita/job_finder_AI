@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+credentials.json
+token.json
+job_tracker.db
+browser_sessions/
+storage/
+debug.log
