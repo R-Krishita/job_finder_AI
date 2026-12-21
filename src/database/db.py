@@ -11,9 +11,28 @@ engine = create_engine(
 )
 
 
+def _ensure_sqlite_columns() -> None:
+    """Safely add newly introduced columns to existing SQLite tables without data loss."""
+    if "sqlite" not in settings.DATABASE_URL:
+        return
+    migrations = [
+        ("interview", "prep_brief", "TEXT"),
+        ("interview", "prep_reminder_sent", "BOOLEAN DEFAULT 0"),
+        ("application", "last_reminded_at", "DATETIME"),
+        ("coldoutreach", "last_reminded_at", "DATETIME"),
+    ]
+    with engine.begin() as conn:
+        for table, col, col_type in migrations:
+            rows = conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+            existing = {r[1] for r in rows}
+            if existing and col not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
+
+
 def init_db() -> None:
-    """Create all database tables if they do not exist."""
+    """Create all database tables if they do not exist and apply safe column additions."""
     SQLModel.metadata.create_all(engine)
+    _ensure_sqlite_columns()
 
 
 def get_session() -> Generator[Session, None, None]:

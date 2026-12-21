@@ -22,15 +22,50 @@ job_preferences:
   employment_types:
     - "Full-time"
   role_intent: >
-    Full-time entry-level or junior roles in Machine Learning, Applied Deep Learning,
-    AI Engineering, Data Science, Data Analytics, Geospatial/Time-Series ML, Python/FastAPI
-    Backend, or MERN Stack / Full-Stack Web Development. Open to any job title whose
-    responsibilities match these skills.
+    Purely technical, full-time entry-level or junior engineering/science roles in Machine Learning,
+    Applied Deep Learning, AI Engineering, Prompt Engineering, Generative AI / LLMs, Data Science,
+    Data Analytics, Geospatial/Time-Series ML, Python/FastAPI Backend, or MERN Stack / Full-Stack
+    Web Development. Strictly NO faculty, teaching, mentoring, tutoring, IT infrastructure, system
+    administration, IT support, or video/content creator roles.
+  excluded_role_keywords:
+    - "faculty"
+    - "teacher"
+    - "teaching"
+    - "professor"
+    - "lecturer"
+    - "instructor"
+    - "mentor"
+    - "tutor"
+    - "trainer"
+    - "educator"
+    - "coach"
+    - "counselor"
+    - "academic"
+    - "curriculum"
+    - "school"
+    - "it infrastructure"
+    - "system administrator"
+    - "sysadmin"
+    - "network administrator"
+    - "administrator"
+    - "it admin"
+    - "admin"
+    - "it support"
+    - "technical support"
+    - "desktop support"
+    - "helpdesk"
+    - "help desk"
+    - "video creator"
+    - "video editor"
+    - "video producer"
+    - "content creator"
   target_titles:
     - "Machine Learning Engineer"
     - "Applied Deep Learning Engineer"
     - "Data Scientist"
     - "AI Engineer"
+    - "Prompt Engineer"
+    - "Generative AI Engineer"
     - "Geospatial ML Engineer"
     - "Data Analyst"
     - "Python Developer"
@@ -49,7 +84,7 @@ job_preferences:
     - "Remote"   # WFH
   min_experience_years: 0.0
   max_experience_years: 2.0
-  current_ctc_lpa: null       # Internship concluding Dec 2026
+  current_ctc_lpa: 0.0        # Fresher (unpaid ISRO internship, June–Dec 2026)
   expected_min_ctc_lpa: 5     # Minimum expected CTC in LPA
   currency: "INR"
   notice_period_days: 0       # Immediate joiner (ISRO internship: June 2026 – Dec 2026)
@@ -211,9 +246,9 @@ positions_of_responsibility:
 
 screening_answers:
   total_experience_years: 0.5
-  relevant_python_experience: 2.0
-  relevant_ml_experience: 1.5
-  relevant_sql_experience: 1.5
+  relevant_python_experience: 1
+  relevant_ml_experience: 0.5
+  relevant_sql_experience: 0.5
   relevant_web_experience: 1.5
   highest_qualification: "Bachelor of Technology in Computer Engineering"
   graduation_year: 2026

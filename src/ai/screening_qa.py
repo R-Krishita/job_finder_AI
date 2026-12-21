@@ -1,7 +1,7 @@
 import json
 import logging
 from typing import Dict, Any, List
-from config.settings import settings
+from src.ai.llm_client import complete_llm, has_any_llm_key
 from src.models.profile import CandidateProfile
 
 logger = logging.getLogger(__name__)
@@ -58,29 +58,31 @@ class ScreeningQAGenerator:
         if "hybrid" in q_lower or "onsite" in q_lower or "office" in q_lower:
             return "Yes"
 
-        # 4. Compensation questions
-        if "current ctc" in q_lower or "current salary" in q_lower:
-            return str(self.profile.job_preferences.current_ctc_lpa or "Negotiable")
-        if "expected ctc" in q_lower or "expected salary" in q_lower:
-            return str(self.profile.job_preferences.expected_min_ctc_lpa or "Negotiable")
+        # 4. Compensation questions (handle explicit 0 / 0.0 cleanly instead of falling back via `or`)
+        if any(term in q_lower for term in ["current ctc", "current salary", "current compensation"]):
+            cur = self.profile.job_preferences.current_ctc_lpa
+            if cur is not None:
+                return "0" if cur == 0 else str(cur)
+            return "0"
+        if any(term in q_lower for term in ["expected ctc", "expected salary", "expected compensation"]):
+            exp = self.profile.job_preferences.expected_min_ctc_lpa
+            if exp is not None:
+                return str(int(exp) if float(exp).is_integer() else exp)
+            return "Negotiable"
 
         # 5. LLM Fallback for open-ended questions
-        has_key = bool(settings.GEMINI_API_KEY or settings.OPENAI_API_KEY or settings.ANTHROPIC_API_KEY)
-        if has_key:
+        if has_any_llm_key():
             try:
-                import litellm
                 prompt = (
                     f"Candidate Profile: {self.profile.model_dump_json()}\n\n"
                     f"Application Screening Question: '{question_text}'\n"
                     f"Available Options: {options if options else 'Open text'}\n"
                     "Respond with the exact concise answer matching the candidate's background."
                 )
-                res = litellm.completion(
-                    model=settings.LLM_MODEL,
+                return complete_llm(
                     messages=[{"role": "user", "content": prompt}],
-                    max_tokens=100
-                )
-                return res.choices[0].message.content.strip()
+                    max_tokens=100,
+                ).strip()
             except Exception as e:
                 logger.warning(f"Error answering screening question with LLM: {e}")
 

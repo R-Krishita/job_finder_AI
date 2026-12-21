@@ -23,10 +23,8 @@ lxml>=5.2.1
 httpx>=0.27.0
 python-jobspy>=1.1.50
 
-# Email & Interview Scheduling
-google-api-python-client>=2.125.0
-google-auth-httplib2>=0.2.0
-google-auth-oauthlib>=1.2.0
+# Email & Calendar (IMAP/SMTP via stdlib imaplib/smtplib + ICS generation)
+python-dateutil>=2.9.0
 
 # Notifications
 python-telegram-bot>=21.1.1

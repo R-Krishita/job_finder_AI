@@ -4,6 +4,7 @@ import re
 from typing import List
 from pydantic import BaseModel, Field
 from config.settings import settings
+from src.ai.llm_client import complete_llm, has_any_llm_key
 from src.models.job import Job
 from src.models.profile import CandidateProfile
 
@@ -36,6 +37,11 @@ class JobFitEvaluator:
                 return True
         return False
 
+    def _disqualification_reason(self, job: Job) -> str | None:
+        if self._is_non_fulltime_when_disallowed(job):
+            return "Non-full-time / internship listing (full-time roles only requested)"
+        return self.profile.job_preferences.find_excluded_role_reason(job.title, job.company)
+
     def _location_priority_bonus(self, job: Job) -> tuple[int, str | None]:
         """Score location by priority (Ahmedabad > Mumbai > Remote/other flexible match)."""
         job_loc = (job.location or "").lower()
@@ -57,13 +63,14 @@ class JobFitEvaluator:
 
     def _fallback_heuristic_match(self, job: Job) -> MatchEvaluation:
         """Rule-based heuristic evaluator when LLM API keys are not configured."""
-        if self._is_non_fulltime_when_disallowed(job):
+        disq = self._disqualification_reason(job)
+        if disq:
             return MatchEvaluation(
-                fit_score=15,
+                fit_score=10,
                 verdict="DISCARD",
                 strengths=[],
-                gaps=["Non-full-time / internship listing (full-time roles only requested)"],
-                reasoning="Discarded because listing appears to be an internship/part-time role.",
+                gaps=[disq],
+                reasoning=f"Discarded: {disq}.",
             )
 
         score = 52
@@ -86,6 +93,7 @@ class JobFitEvaluator:
             domain_keywords = [
                 "machine learning", "deep learning", "ai", "ml", "data scien",
                 "data analy", "computer vision", "nlp", "time series", "geospatial",
+                "prompt engineer", "generative ai", "genai", "llm",
                 "python", "pytorch", "tensorflow", "optuna", "sql", "parquet", "geotiff",
                 "fastapi", "mern", "react", "node", "express", "php", "tableau", "power bi",
                 "full stack", "web"
@@ -124,28 +132,30 @@ class JobFitEvaluator:
 
     def evaluate(self, job: Job) -> MatchEvaluation:
         """Evaluate job fit using LLM if available, falling back to heuristic evaluation."""
-        if self._is_non_fulltime_when_disallowed(job):
+        disq = self._disqualification_reason(job)
+        if disq:
             return MatchEvaluation(
-                fit_score=15,
+                fit_score=10,
                 verdict="DISCARD",
                 strengths=[],
-                gaps=["Non-full-time / internship listing (full-time roles only requested)"],
-                reasoning="Discarded because only full-time roles are requested.",
+                gaps=[disq],
+                reasoning=f"Discarded: {disq}.",
             )
 
-        has_key = bool(settings.GEMINI_API_KEY or settings.OPENAI_API_KEY or settings.ANTHROPIC_API_KEY)
-        if not has_key:
+        if not has_any_llm_key():
             return self._fallback_heuristic_match(job)
 
         try:
-            import litellm
-
             system_prompt = (
                 "You are an expert technical recruiter evaluating job fit for a candidate. "
                 "Do NOT reject a job just because its job title or city doesn't match word-for-word. "
                 "Instead, read the title and full description to judge if the actual work aligns with "
                 "the candidate's role_intent and skills. "
                 "Strictly enforce employment_types (e.g., reject internships/part-time if Full-time only). "
+                "STRICTLY REJECT (verdict='DISCARD', fit_score <= 20) any faculty, teaching, lecturer, "
+                "professor, mentor, tutor, trainer, coaching, school/academic instruction, IT infrastructure, "
+                "system administrator, sysadmin, IT support/helpdesk, or video/content creator/editor roles—the "
+                "candidate wants software/ML/AI/data engineering/analytics roles only. "
                 "All work modes (Hybrid, Onsite/WFO, Remote/WFH) are acceptable. "
                 "Prioritize locations in the listed order (e.g. #1 Ahmedabad, #2 Mumbai), while staying "
                 "flexible for strong matches in Remote or other cities. "
@@ -190,8 +200,7 @@ Provide your evaluation in this JSON format:
   "reasoning": "<concise explanation>"
 }}
 """
-            response = litellm.completion(
-                model=settings.LLM_MODEL,
+            content = complete_llm(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -199,7 +208,6 @@ Provide your evaluation in this JSON format:
                 response_format={"type": "json_object"},
                 temperature=0.2,
             )
-            content = response.choices[0].message.content
             data = json.loads(content)
             return MatchEvaluation(**data)
 

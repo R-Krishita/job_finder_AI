@@ -30,6 +30,7 @@ class Application(SQLModel, table=True):
     screening_qa_json: Optional[str] = None  # JSON snapshot of answers to platform questions
     submission_screenshot: Optional[str] = None  # Captured page snapshot before/after apply
     submitted_at: Optional[datetime] = None
+    last_reminded_at: Optional[datetime] = None
     notes: Optional[str] = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

@@ -39,6 +39,14 @@ class JobDiscoveryEngine:
                 return False
         return True
 
+    def _is_disallowed_job(self, job: Job) -> bool:
+        """Filter out blacklisted companies, non-full-time listings, and teaching/faculty roles."""
+        if self._is_blacklisted(job.company) or not self._matches_employment_type(job):
+            return True
+        if self.profile.job_preferences.find_excluded_role_reason(job.title, job.company):
+            return True
+        return False
+
     def run_discovery(self, limit_per_source: int = 20) -> Dict[str, Any]:
         """Execute flexible discovery across Naukri, LinkedIn, and Indeed for priority locations."""
         titles = self.profile.job_preferences.target_titles
@@ -64,7 +72,7 @@ class JobDiscoveryEngine:
                             experience_years=min_exp,
                         )
                         for job in platform_jobs:
-                            if self._is_blacklisted(job.company) or not self._matches_employment_type(job):
+                            if self._is_disallowed_job(job):
                                 filtered_out_count += 1
                                 continue
                             discovered_jobs[job.external_job_id] = job

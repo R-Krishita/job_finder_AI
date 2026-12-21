@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./job_tracker.db"
 
     # AI Configuration (LiteLLM handles unified multi-provider routing)
-    LLM_MODEL: str = "gemini/gemini-1.5-flash"
+    LLM_MODEL: str = "gemini/gemini-3.5-flash-lite"
+    LLM_FALLBACK_MODELS: str = "gemini/gemini-3.8-flash,gpt-4o-mini"
     GEMINI_API_KEY: str = Field(default="")
     OPENAI_API_KEY: str = Field(default="")
     ANTHROPIC_API_KEY: str = Field(default="")
@@ -27,18 +28,42 @@ class Settings(BaseSettings):
     MIN_FIT_SCORE_THRESHOLD: int = 75
     APPLICATION_MODE: str = "semi_autonomous"  # 'semi_autonomous' | 'autonomous'
 
-    # Telegram Notifications
+    # Telegram Notifications (Jobs / Interviews vs Cold Outreach)
     TELEGRAM_BOT_TOKEN: str = Field(default="")
     TELEGRAM_CHAT_ID: str = Field(default="")
+    OUTREACH_TELEGRAM_BOT_TOKEN: str = Field(default="")
+    OUTREACH_TELEGRAM_CHAT_ID: str = Field(default="")
 
-    # Gmail Monitoring
-    GMAIL_CREDENTIALS_FILE: str = "./credentials.json"
-    GMAIL_TOKEN_FILE: str = "./token.json"
+    # Email Monitoring (Gmail IMAP using SMTP App Password)
+    IMAP_HOST: str = "imap.gmail.com"
+    IMAP_PORT: int = 993
     CHECK_EMAIL_INTERVAL_MINUTES: int = 15
+    FOLLOWUP_REMINDER_DAYS: int = 5
+    INTERVIEW_PREP_REMINDER_DAYS: int = 7
+
+    # Outbound Cold Email (Gmail SMTP + App Password)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_EMAIL: str = Field(default="")
+    SMTP_APP_PASSWORD: str = Field(default="")
 
     # Browser Automation
     HEADLESS_BROWSER: bool = False
     USER_DATA_DIR: str = "./browser_sessions/chrome_profile"
 
+    # Optional Platform Credentials (used only if persistent session expires; local .env only)
+    LINKEDIN_EMAIL: str = Field(default="")
+    LINKEDIN_PASSWORD: str = Field(default="")
+    NAUKRI_EMAIL: str = Field(default="")
+    NAUKRI_PASSWORD: str = Field(default="")
+    INDEED_EMAIL: str = Field(default="")
+    INDEED_PASSWORD: str = Field(default="")
+
 
 settings = Settings()
+
+# Ensure LiteLLM and provider SDKs see keys loaded by Pydantic Settings from .env
+for _env_key in ("GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+    _val = getattr(settings, _env_key, "")
+    if _val and not os.environ.get(_env_key):
+        os.environ[_env_key] = _val

@@ -1,7 +1,42 @@
+import re
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 import yaml
 from pathlib import Path
+
+DEFAULT_EXCLUDED_ROLE_KEYWORDS = [
+    "faculty",
+    "teacher",
+    "teaching",
+    "professor",
+    "lecturer",
+    "instructor",
+    "mentor",
+    "tutor",
+    "trainer",
+    "educator",
+    "coach",
+    "counselor",
+    "academic",
+    "curriculum",
+    "school",
+    "it infrastructure",
+    "system administrator",
+    "sysadmin",
+    "network administrator",
+    "administrator",
+    "it admin",
+    "admin",
+    "it support",
+    "technical support",
+    "desktop support",
+    "helpdesk",
+    "help desk",
+    "video creator",
+    "video editor",
+    "video producer",
+    "content creator",
+]
 
 
 class PersonalInfo(BaseModel):
@@ -15,6 +50,7 @@ class PersonalInfo(BaseModel):
     linkedin: Optional[str] = None
     github: Optional[str] = None
     portfolio: Optional[str] = None
+    resume_pdf_path: Optional[str] = None
 
 
 class JobPreferences(BaseModel):
@@ -24,6 +60,7 @@ class JobPreferences(BaseModel):
     employment_types: List[str] = Field(default_factory=lambda: ["Full-time"])
     flexible_matching: bool = True
     role_intent: Optional[str] = None
+    excluded_role_keywords: List[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDED_ROLE_KEYWORDS))
     min_experience_years: float = 0.0
     max_experience_years: float = 10.0
     current_ctc_lpa: Optional[float] = None
@@ -32,6 +69,19 @@ class JobPreferences(BaseModel):
     notice_period_days: int = 30
     serving_notice: bool = False
     open_to_relocation: bool = True
+
+    def find_excluded_role_reason(self, title: str, company: str = "") -> Optional[str]:
+        """Return matching exclusion keyword if job is a non-technical/teaching/faculty role."""
+        keywords = self.excluded_role_keywords or DEFAULT_EXCLUDED_ROLE_KEYWORDS
+        title_l = title or ""
+        comp_l = company or ""
+        for kw in keywords:
+            pat = rf"\b{re.escape(kw.strip())}\b"
+            if re.search(pat, title_l, re.IGNORECASE):
+                return f"Excluded role keyword in title: '{kw}'"
+            if kw.strip().lower() in ("school", "academy", "college", "university") and re.search(pat, comp_l, re.IGNORECASE):
+                return f"Excluded institution type in company: '{kw}'"
+        return None
 
 
 class WorkAuthorization(BaseModel):

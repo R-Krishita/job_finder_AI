@@ -30,5 +30,7 @@ class Interview(SQLModel, table=True):
     email_subject: Optional[str] = None
     email_snippet: Optional[str] = None
     calendar_event_id: Optional[str] = None
+    prep_brief: Optional[str] = None
+    prep_reminder_sent: bool = False
     status: InterviewStatus = Field(default=InterviewStatus.CONFIRMED)
     created_at: datetime = Field(default_factory=utc_now)
