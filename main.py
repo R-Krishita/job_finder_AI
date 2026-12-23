@@ -11,6 +11,7 @@ from src.models import Job, Application, Interview, ApplicationStatus, ColdOutre
 from src.discovery.engine import JobDiscoveryEngine
 from src.ai.matcher import JobFitEvaluator
 from src.applier.browser import BrowserManager
+from src.applier.naukri_status import NaukriStatusSync
 from src.applier.orchestrator import ApplicationOrchestrator
 from src.communications.email_monitor import EmailMonitor
 from src.notifications.notifier import NotificationDispatcher
@@ -90,27 +91,50 @@ def _run_hunt_pipeline(
     limit: int = 50,
     batch: int = 5,
     auto: bool = False,
+    platforms: Optional[List[str]] = None,
 ) -> dict:
     """Run one complete discover -> evaluate -> apply -> outreach cycle."""
+    disc_summary = {"saved_to_db": 0, "filtered_out": 0}
+    queued, discarded = 0, 0
+    apply_res: dict = {}
+    outreach_res: dict = {}
+
     console.print("[bold blue][1/4] Discovering jobs across Naukri, LinkedIn, Indeed, Google Jobs & Glassdoor...[/bold blue]")
-    discovery_engine = JobDiscoveryEngine(profile)
-    disc_summary = discovery_engine.run_discovery(limit_per_source=limit)
-    console.print(
-        f"[green]  -> Saved {disc_summary.get('saved_to_db', 0)} job(s), filtered out {disc_summary.get('filtered_out', 0)}.[/green]"
-    )
+    try:
+        disc_summary = JobDiscoveryEngine(profile).run_discovery(limit_per_source=limit)
+        console.print(
+            f"[green]  -> Saved {disc_summary.get('saved_to_db', 0)} job(s), filtered out {disc_summary.get('filtered_out', 0)}.[/green]"
+        )
+    except Exception as e:
+        console.print(f"[yellow]  -> Discovery note (continuing): {e}[/yellow]")
 
     console.print("[bold blue][2/4] Evaluating fit scores...[/bold blue]")
-    queued, discarded = _evaluate_unprocessed_jobs(profile)
-    console.print(f"[green]  -> Queued {queued} matching job(s), skipped {discarded}.[/green]")
+    try:
+        queued, discarded = _evaluate_unprocessed_jobs(profile)
+        console.print(f"[green]  -> Queued {queued} matching job(s), skipped {discarded}.[/green]")
+    except Exception as e:
+        console.print(f"[yellow]  -> Evaluation note (continuing): {e}[/yellow]")
 
     orchestrator = ApplicationOrchestrator(profile)
     console.print("[bold blue][3/4] Running auto-applier on queued roles...[/bold blue]")
-    apply_res = orchestrator.process_queue(max_batch=batch, auto_submit=True if auto else None, dry_run=False)
-    console.print(f"[green]  -> Apply batch complete: {apply_res}[/green]")
+    try:
+        apply_res = orchestrator.process_queue(
+            max_batch=batch,
+            auto_submit=True if auto else None,
+            dry_run=False,
+            platforms=platforms,
+        )
+        console.print(f"[green]  -> Apply batch complete: {apply_res}[/green]")
+    except Exception as e:
+        console.print(f"[yellow]  -> Apply batch note (continuing): {e}[/yellow]")
 
     console.print("[bold blue][4/4] Scraping HR contacts & drafting cold emails...[/bold blue]")
-    outreach_res = orchestrator.scan_and_draft_outreach(only_queued_or_applied=True)
-    console.print(f"[green]  -> Outreach complete: {outreach_res}[/green]")
+    try:
+        outreach_res = orchestrator.scan_and_draft_outreach(only_queued_or_applied=True)
+        console.print(f"[green]  -> Outreach complete: {outreach_res}[/green]")
+    except Exception as e:
+        console.print(f"[yellow]  -> Outreach note (continuing): {e}[/yellow]")
+
     return {
         "discovered": disc_summary.get("saved_to_db", 0),
         "filtered_out": disc_summary.get("filtered_out", 0),
@@ -137,14 +161,23 @@ def apply(
     batch: int = typer.Option(5, help="Max queued applications to process in this run"),
     auto: bool = typer.Option(False, help="Submit automatically without pausing for approval"),
     dry_run: bool = typer.Option(False, help="Prepare tailored resumes without launching Playwright"),
+    platform: Optional[List[str]] = typer.Option(None, "--platform", "-p", help="Only process specific portal(s), e.g. -p linkedin or -p indeed"),
+    include_manual: bool = typer.Option(False, "--include-manual", help="Also include manual-handoff portals like Naukri"),
 ):
     """Run Playwright auto-applier on QUEUED applications and draft HR cold emails."""
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
     orchestrator = ApplicationOrchestrator(profile)
     mode_label = "autonomous" if auto else ("dry-run" if dry_run else settings.APPLICATION_MODE)
+    plat_label = ", ".join(platform) if platform else ("all" if include_manual else "linkedin, indeed")
 
-    console.print(f"[bold cyan]Running Playwright application orchestrator (Mode: {mode_label}, Batch: {batch})...[/bold cyan]")
-    res = orchestrator.process_queue(max_batch=batch, auto_submit=True if auto else None, dry_run=dry_run)
+    console.print(f"[bold cyan]Running Playwright application orchestrator (Mode: {mode_label}, Batch: {batch}, Portals: {plat_label})...[/bold cyan]")
+    res = orchestrator.process_queue(
+        max_batch=batch,
+        auto_submit=True if auto else None,
+        dry_run=dry_run,
+        include_manual_portals=include_manual,
+        platforms=platform,
+    )
     console.print(f"[bold green]Processing complete:[/bold green] {res}")
 
 
@@ -198,14 +231,16 @@ def show_outreach(outreach_id: int = typer.Argument(..., help="ColdOutreach ID t
             console.print(f"[red]Outreach #{outreach_id} not found.[/red]")
             raise typer.Exit(code=1)
         job = session.get(Job, item.job_id)
+        cl_block = f"\n\n[bold]Cover Letter:[/bold]\n{item.cover_letter_text}" if item.cover_letter_text else ""
         console.print(
             Panel(
                 f"[bold]To:[/bold] {item.recipient_email}\n"
                 f"[bold]Company:[/bold] {job.company if job else 'N/A'} | [bold]Role:[/bold] {job.title if job else 'N/A'}\n"
-                f"[bold]Attachment:[/bold] {item.attachment_path or 'None'}\n"
+                f"[bold]Resume Attachment:[/bold] {item.attachment_path or 'None'}\n"
+                f"[bold]Cover Letter PDF:[/bold] {item.cover_letter_path or 'None'}\n"
                 f"[bold]Status:[/bold] {item.status}\n"
                 f"[bold]Subject:[/bold] {item.subject}\n\n"
-                f"{item.body}",
+                f"{item.body}{cl_block}",
                 title=f"[bold magenta]Cold Outreach #{item.id}[/bold magenta]",
                 border_style="magenta",
             )
@@ -294,6 +329,22 @@ def update_status(
     console.print(f"[bold green]Application #{app_id} updated to {updated.status.value}.[/bold green]")
 
 
+@app.command("update-role")
+def update_role(
+    target: str = typer.Argument(..., help="Application ID (e.g. 10) or Company name (e.g. 'Sciative Solutions')"),
+    new_role: str = typer.Argument(..., help="New position / role title"),
+):
+    """Change the applied position/role title in the tracker DB."""
+    res = NaukriStatusSync().update_job_role(target, new_role)
+    if not res:
+        console.print(f"[red]Could not find application matching '{target}'.[/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[bold green]Updated #{res['app_id']} ({res['company']}):[/bold green] "
+        f"{res['old_role']} -> [bold]{res['new_role']}[/bold]"
+    )
+
+
 @app.command("add-interview")
 def add_interview(
     company: str = typer.Argument(..., help="Company name"),
@@ -315,6 +366,27 @@ def add_interview(
         app_id=app_id,
     )
     console.print(f"[bold green]Interview #{interview.id} scheduled for {interview.company}.[/bold green] ({cal_msg})")
+
+
+@app.command("add-reminder")
+def add_reminder(
+    title: str = typer.Argument(..., help="Reminder task e.g. 'Complete Google Cloud ML Engineer certification'"),
+    when: str = typer.Argument(..., help="Due date/time e.g. '2027-01-30 10:00'"),
+    notes: str = typer.Option("", "--notes", "-n", help="Optional notes"),
+    link: Optional[str] = typer.Option(None, "--link", "-l", help="Optional job/resource URL"),
+    app_id: Optional[int] = typer.Option(None, "--app-id", help="Optional Application ID to link"),
+):
+    """Save a scheduled reminder, email a Google Calendar .ics invite, and send to Telegram."""
+    profile = CandidateProfile.load_from_yaml("config/profile.yaml")
+    rem, cal_msg = ReminderService(profile).add_custom_reminder(
+        title=title,
+        due_str=when,
+        notes=notes,
+        job_url=link,
+        application_id=app_id,
+        notify=True,
+    )
+    console.print(f"[bold green]Reminder #{rem.id} saved:[/bold green] {rem.title} ({cal_msg})")
 
 
 @app.command("check-reminders")
@@ -361,6 +433,7 @@ def _run_telegram_service(
     hunt_interval_hours: float = 0.0,
     default_batch: int = 5,
     auto_submit: Optional[bool] = None,
+    default_platforms: Optional[List[str]] = None,
 ) -> None:
     """Run dual Telegram bots (interactive approvals, edits, forms) + periodic IMAP, reminders, and optional hunts."""
     if not settings.TELEGRAM_BOT_TOKEN:
@@ -381,49 +454,136 @@ def _run_telegram_service(
     )
 
     orchestrator = ApplicationOrchestrator(profile)
+    status_sync = NaukriStatusSync()
     notifier = NotificationDispatcher()
-    allowed_chats = {str(c) for c in (settings.TELEGRAM_CHAT_ID, settings.OUTREACH_TELEGRAM_CHAT_ID) if c}
+    allowed_chats = {
+        str(c)
+        for c in (
+            settings.TELEGRAM_CHAT_ID,
+            settings.OUTREACH_TELEGRAM_CHAT_ID,
+            settings.STATUS_TELEGRAM_CHAT_ID,
+        )
+        if c
+    }
+    status_bot_id = (
+        settings.STATUS_TELEGRAM_BOT_TOKEN.split(":", 1)[0]
+        if settings.STATUS_TELEGRAM_BOT_TOKEN and ":" in settings.STATUS_TELEGRAM_BOT_TOKEN
+        else None
+    )
     pending_edit_outreach: dict[str, int] = {}
     pending_interview_form: dict[str, dict] = {}
     hunt_lock = asyncio.Lock()
     apply_lock = asyncio.Lock()
+    naukri_sync_cooldown_until = 0.0
+    naukri_block_notified = False
 
-    def _queued_count() -> int:
+    def _is_status_bot(context: ContextTypes.DEFAULT_TYPE) -> bool:
+        return bool(status_bot_id and str(getattr(context.bot, "id", "")) == status_bot_id)
+
+    @staticmethod
+    def _format_status_changes(changes: list) -> str:
+        if not changes:
+            return "ℹ️ Could not find any company/status updates in that message."
+        icons = {"created": "🆕 Added", "updated": "🔄 Updated", "unchanged": "✔️ Already up to date"}
+        lines = [f"📌 <b>DB Status Sync ({len(changes)} item(s)):</b>"]
+        for ch in changes:
+            tag = icons.get(ch["action"], "•")
+            lines.append(
+                f"{tag} — <b>{ch['company']}</b> | {ch['role']} → <code>{ch['status']}</code> ({ch['badge']})"
+            )
+        return "\n".join(lines)[:4000]
+
+    async def _process_status_text(reply_fn, raw_text: str, source_label: str = "Manual Status"):
+        m_role = re.match(r"^(?:change\s+role|rename|role)\s*:\s*([^|]+)\|(.+)$", (raw_text or "").strip(), re.IGNORECASE)
+        if m_role:
+            res = await asyncio.to_thread(status_sync.update_job_role, m_role.group(1).strip(), m_role.group(2).strip())
+            if not res:
+                await reply_fn(f"❌ Could not find '{m_role.group(1).strip()}' in tracker DB.")
+                return
+            await reply_fn(
+                f"✏️ <b>Updated Position (#{res['app_id']} — {res['company']})</b>\n"
+                f"<s>{res['old_role']}</s> → <b>{res['new_role']}</b>",
+                parse_mode="HTML",
+            )
+            return
+
+        items = await asyncio.to_thread(status_sync.parse_manual_text, raw_text)
+        if not items:
+            await reply_fn(
+                "ℹ️ I couldn't parse any status lines. Try:\n"
+                "<code>Company | Role | Status</code>\n"
+                "or <code>role: Company | New Role</code>"
+            )
+            return
+        changes = await asyncio.to_thread(status_sync.apply_status_updates, items, source_label)
+        await reply_fn(_format_status_changes(changes), parse_mode="HTML")
+
+    def _queued_breakdown() -> tuple[int, dict[str, int]]:
         with Session(engine) as s:
-            return len(s.exec(select(Application.id).where(Application.status == ApplicationStatus.QUEUED)).all())
+            rows = s.exec(
+                select(Application, Job).join(Job).where(Application.status == ApplicationStatus.QUEUED)
+            ).all()
+            by_plat: dict[str, int] = {}
+            auto_total = 0
+            for _, j in rows:
+                p = (j.platform or "other").lower()
+                by_plat[p] = by_plat.get(p, 0) + 1
+                if orchestrator._needs_browser_for_apply(j):
+                    auto_total += 1
+            return auto_total, by_plat
 
-    def _next_batch_markup(remaining: int, count: int) -> Optional[InlineKeyboardMarkup]:
-        if remaining <= 0:
-            return None
-        next_n = min(count, remaining)
-        return InlineKeyboardMarkup(
-            [[InlineKeyboardButton(f"▶️ Process Next Batch ({next_n})", callback_data=f"next_batch:{count}")]]
-        )
+    def _queued_count(platforms: Optional[List[str]] = None) -> int:
+        auto_total, by_plat = _queued_breakdown()
+        if platforms:
+            return sum(by_plat.get(p.lower(), 0) for p in platforms)
+        return auto_total
 
-    async def _run_next_batch(reply_fn, count: int):
+    def _next_batch_markup(remaining: int, count: int, by_plat: Optional[dict[str, int]] = None) -> Optional[InlineKeyboardMarkup]:
+        if by_plat is None:
+            remaining, by_plat = _queued_breakdown()
+        buttons = []
+        portal_row = []
+        for p_key, p_lbl in (("indeed", "Indeed"), ("linkedin", "LinkedIn")):
+            p_cnt = by_plat.get(p_key, 0)
+            if p_cnt > 0:
+                portal_row.append(
+                    InlineKeyboardButton(f"▶️ {p_lbl} ({p_cnt})", callback_data=f"next_batch:{p_key}:{count}")
+                )
+        if portal_row:
+            buttons.append(portal_row)
+        if remaining > 0:
+            next_n = min(count, remaining)
+            buttons.append([InlineKeyboardButton(f"▶️ Process Next Automated Batch ({next_n})", callback_data=f"next_batch:auto:{count}")])
+        return InlineKeyboardMarkup(buttons) if buttons else None
+
+    async def _run_next_batch(reply_fn, count: int, platforms: Optional[List[str]] = None):
         if hunt_lock.locked() or apply_lock.locked():
             await reply_fn("⏳ A Playwright batch or hunt is already running—please wait a moment.")
             return
-        queued_now = await asyncio.to_thread(_queued_count)
+        active_plats = platforms if platforms is not None else default_platforms
+        queued_now = await asyncio.to_thread(_queued_count, active_plats)
+        plat_note = f" on {', '.join(p.upper() for p in active_plats)}" if active_plats else " (Indeed & LinkedIn)"
         if queued_now <= 0:
-            await reply_fn("✅ Queue is empty! Send /hunt to discover new matching jobs.")
+            await reply_fn(f"✅ No queued jobs left{plat_note}! Send /tracker to check all portals or /hunt for new jobs.")
             return
-        await reply_fn(f"⏳ Processing next batch of up to {min(count, queued_now)} queued job(s) ({queued_now} total in queue)...")
+        await reply_fn(f"⏳ Processing up to {min(count, queued_now)} queued job(s){plat_note} ({queued_now} matching in queue)...")
         async with apply_lock:
             res = await asyncio.to_thread(
                 orchestrator.process_queue,
                 max_batch=count,
                 auto_submit=auto_submit,
                 dry_run=False,
+                platforms=active_plats,
             )
-        remaining = await asyncio.to_thread(_queued_count)
+        auto_rem, by_plat = await asyncio.to_thread(_queued_breakdown)
+        plat_summary = ", ".join(f"{k.upper()}: {v}" for k, v in sorted(by_plat.items())) or "0"
         msg = (
-            "✅ Batch complete!\n"
+            f"✅ Batch complete{plat_note}!\n"
             f"• Processed: {res.get('processed', 0)} | Submitted: {res.get('submitted', 0)} | "
             f"Awaiting Approval: {res.get('awaiting_approval', 0)} | Failed: {res.get('failed', 0)}\n"
-            f"• Cold Emails Drafted: {res.get('outreach_drafted', 0)} | Remaining in Queue: {remaining}"
+            f"• Cold Emails Drafted: {res.get('outreach_drafted', 0)} | Queue left ({plat_summary})"
         )
-        await reply_fn(msg, reply_markup=_next_batch_markup(remaining, count))
+        await reply_fn(msg, reply_markup=_next_batch_markup(auto_rem, count, by_plat))
 
     def _bot_state_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
         chat_id = str(update.effective_chat.id) if update.effective_chat else "default"
@@ -439,15 +599,29 @@ def _run_telegram_service(
     async def handle_start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
             return
+        if _is_status_bot(context):
+            await update.message.reply_text(
+                "📌 <b>Job Status Tracker Bot ready!</b>\n\n"
+                "Drop updates here anytime to update <code>job_tracker.db</code>:\n"
+                "• Send a <b>screenshot</b> of Naukri's Job Application Status page\n"
+                "• Or type/paste updates like:\n"
+                "  <code>Job Excel - AI Data Analyst: Application sent today</code>\n"
+                "  <code>Optratec Technologies | Data Analyst | Resume viewed</code>\n"
+                "• Commands: /sync_status (open Naukri status page), /tracker",
+                parse_mode="HTML",
+            )
+            return
         queued_now = await asyncio.to_thread(_queued_count)
         await update.message.reply_text(
             "👋 Bot is online and ready!\n\n"
             "Commands:\n"
-            "• /next [N] — Process the next batch of QUEUED applications\n"
+            "• /next [portal] [N] — Process next batch (e.g. /next linkedin, /next indeed 10)\n"
             "• /pending — Re-send active approval & cold-email buttons\n"
-            "• /tracker — View current tracker summary\n"
+            "• /tracker [portal] — View tracker summary ordered by fit score\n"
             "• /hunt — Run discover → evaluate → apply → outreach now\n"
-            "• /answer <id> 1=..., 2=... — Reply to screening questions",
+            "• /status &lt;Company | Role | Status&gt; — Log a manual portal update\n"
+            "• /sync_status — Sync Naukri Job Application Status page\n"
+            "• /answer &lt;id&gt; 1=..., 2=... — Reply to screening questions",
             reply_markup=_next_batch_markup(queued_now, default_batch),
         )
 
@@ -463,9 +637,14 @@ def _run_telegram_service(
                 pending_apps = s.exec(
                     select(Application).where(Application.status == ApplicationStatus.AWAITING_APPROVAL)
                 ).all()
+                from src.discovery.jd_enrichment import enrich_job_for_review
+
                 for app_rec in pending_apps:
                     job_rec = s.get(Job, app_rec.job_id)
                     if job_rec:
+                        if enrich_job_for_review(job_rec, fetch_if_thin=True):
+                            s.add(job_rec)
+                            s.commit()
                         notes_low = (app_rec.notes or "").lower()
                         is_external = any(
                             k in notes_low
@@ -517,42 +696,72 @@ def _run_telegram_service(
     async def handle_tracker_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
             return
+        filter_plat = context.args[0].strip().lower() if context.args else None
 
-        def _build_summary() -> tuple[str, int]:
+        def _build_summary() -> tuple[str, int, dict[str, int]]:
             with Session(engine) as s:
-                apps = s.exec(select(Application, Job).join(Job)).all()
+                stmt = select(Application, Job).join(Job).order_by(Application.fit_score.desc(), Application.id.asc())
+                all_apps = s.exec(stmt).all()
+                apps = [
+                    (a, j) for a, j in all_apps
+                    if not filter_plat or (j.platform or "").lower() == filter_plat
+                ]
                 outs = s.exec(select(ColdOutreach, Job).join(Job)).all()
                 ivs = s.exec(select(Interview)).all()
                 q_count = sum(1 for a, _ in apps if a.status == ApplicationStatus.QUEUED)
+                by_plat: dict[str, int] = {}
+                auto_rem = 0
+                for a, j in all_apps:
+                    if a.status == ApplicationStatus.QUEUED:
+                        pk = (j.platform or "other").lower()
+                        by_plat[pk] = by_plat.get(pk, 0) + 1
+                        if orchestrator._needs_browser_for_apply(j):
+                            auto_rem += 1
+                plat_hdr = f" [{filter_plat.upper()}]" if filter_plat else ""
+                plat_q_str = ", ".join(f"{k.upper()}: {v}" for k, v in sorted(by_plat.items())) or "0"
                 lines = [
-                    f"📊 Tracker Summary ({len(apps)} apps, {q_count} queued, {len(outs)} cold emails, {len(ivs)} interviews)"
+                    f"📊 Tracker Summary{plat_hdr} ({len(apps)} apps, {q_count} queued | Queue by portal: {plat_q_str})"
                 ]
-                for idx, (a, j) in enumerate(apps[:10], 1):
-                    lines.append(f"• App #{a.id} ({idx}): {j.company} — {j.title} [{a.status.value}]")
-                for idx, (o, j) in enumerate(outs[:10], 1):
-                    lines.append(f"• Mail #{o.id} ({idx}): {j.company} -> {o.recipient_email} [{o.status.value}]")
-                for idx, iv in enumerate(ivs[:5], 1):
-                    when_txt = iv.scheduled_at.strftime("%Y-%m-%d %H:%M UTC") if iv.scheduled_at else "TBD"
-                    lines.append(f"• Interview #{iv.id}: {iv.company} ({when_txt})")
-                return "\n".join(lines), q_count
+                for idx, (a, j) in enumerate(apps[:12], 1):
+                    loc_txt = f" | {j.location}" if j.location else ""
+                    lines.append(
+                        f"• App #{a.id} ({idx}): {j.company} — {j.title} ({int(a.fit_score)}% | {j.platform.upper()}{loc_txt}) [{a.status.value}]"
+                    )
+                if not filter_plat:
+                    for idx, (o, j) in enumerate(outs[:10], 1):
+                        loc_txt = f" ({j.location})" if j.location else ""
+                        lines.append(f"• Mail #{o.id} ({idx}): {j.company}{loc_txt} -> {o.recipient_email} [{o.status.value}]")
+                    for idx, iv in enumerate(ivs[:5], 1):
+                        when_txt = iv.scheduled_at.strftime("%Y-%m-%d %H:%M UTC") if iv.scheduled_at else "TBD"
+                        lines.append(f"• Interview #{iv.id}: {iv.company} ({when_txt})")
+                return "\n".join(lines), auto_rem, by_plat
 
-        summary_txt, q_count = await asyncio.to_thread(_build_summary)
+        summary_txt, auto_rem, by_plat = await asyncio.to_thread(_build_summary)
         await update.message.reply_text(
             summary_txt[:4000],
-            reply_markup=_next_batch_markup(q_count, default_batch),
+            reply_markup=_next_batch_markup(auto_rem, default_batch, by_plat),
         )
 
     async def handle_next_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
             return
         count = default_batch
-        if context.args:
-            try:
-                count = max(1, min(25, int(context.args[0])))
-            except ValueError:
-                await update.message.reply_text("Usage: /next [count], e.g. `/next` or `/next 10`")
+        chosen_plats: List[str] = []
+        known_portals = {"linkedin", "indeed", "naukri", "glassdoor", "google"}
+        for tok in (context.args or []):
+            low = tok.strip().lower()
+            if low in known_portals:
+                chosen_plats.append(low)
+            elif low.isdigit():
+                count = max(1, min(25, int(low)))
+            else:
+                await update.message.reply_text(
+                    "Usage: <code>/next [portal] [count]</code>\n"
+                    "Examples: <code>/next linkedin</code>, <code>/next indeed 5</code>, <code>/next 10</code>",
+                    parse_mode="HTML",
+                )
                 return
-        await _run_next_batch(update.message.reply_text, count)
+        await _run_next_batch(update.message.reply_text, count, platforms=chosen_plats or None)
 
     async def handle_hunt_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
@@ -670,12 +879,20 @@ def _run_telegram_service(
                 else:
                     await query.message.reply_text(f"❌ Cold email #{target_id} was not found.")
             elif action == "next_batch":
-                count = int(parts[1]) if len(parts) >= 2 else default_batch
+                plats = None
+                if len(parts) >= 3:
+                    plat_key = parts[1].strip().lower()
+                    plats = None if plat_key == "auto" else [plat_key]
+                    count = int(parts[2])
+                elif len(parts) >= 2:
+                    count = int(parts[1])
+                else:
+                    count = default_batch
                 try:
                     await query.edit_message_reply_markup(reply_markup=None)
                 except Exception:
                     pass
-                await _run_next_batch(query.message.reply_text, count)
+                await _run_next_batch(query.message.reply_text, count, platforms=plats)
             elif action == "status_pick" and len(parts) >= 3:
                 app_id = int(parts[1])
                 picked = parts[2]
@@ -726,6 +943,28 @@ def _run_telegram_service(
         except Exception as e:
             await query.message.reply_text(f"❌ Error handling '{action}': {e}")
 
+    def _format_resume_reply(target_id: int, res: dict) -> str:
+        last_status = res.get("last_status") or ""
+        last_reason = res.get("last_reason") or ""
+        qa_errors = res.get("qa_errors") or []
+        parsed = res.get("parsed_answers") or {}
+        if res.get("submitted"):
+            return f"✅ Submitted application #{target_id}!"
+        if last_status == "READY_FOR_SUBMIT":
+            return f"✅ Answers applied for #{target_id} — ready for final review (see Review card above)."
+        if last_status == "NEEDS_ANSWERS":
+            err_lines = "\n".join(f"• {e}" for e in qa_errors[:5])
+            err_block = f"\n\n⚠️ Q&A Errors:\n{err_lines}" if err_lines else (f"\nDetails: {last_reason}" if last_reason else "")
+            return f"⚠️ #{target_id} still needs corrected/missing answers (see updated Questions card above).{err_block}"
+        if res.get("failed") or last_status in ("NEEDS_HUMAN", "EXTERNAL_APPLY"):
+            return (
+                f"⚠️ #{target_id} could not be submitted automatically ({last_reason or last_status}). "
+                f"Sent the manual job post link above so you can apply directly."
+            )
+        if not res.get("processed"):
+            return f"❌ Could not find or process application #{target_id}."
+        return f"Updated #{target_id} (parsed: {parsed})."
+
     async def handle_answer_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message:
             return
@@ -738,7 +977,7 @@ def _run_telegram_service(
         reply_text = m.group(2).strip()
         await update.message.reply_text(f"⏳ Filling your answers for #{target_id} and resuming in Playwright...")
         res = await asyncio.to_thread(orchestrator.resume_with_answers, target_id, reply_text)
-        await update.message.reply_text(f"Resumed #{target_id}: {res}")
+        await update.message.reply_text(_format_resume_reply(target_id, res))
 
     async def handle_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not _is_authorized(update) or not update.message or not update.message.text:
@@ -813,13 +1052,107 @@ def _run_telegram_service(
 
         await update.message.reply_text(f"⏳ Got your answers for #{target_id}. Filling form and continuing...")
         res = await asyncio.to_thread(orchestrator.resume_with_answers, target_id, update.message.text)
-        await update.message.reply_text(f"Resumed #{target_id}: {res}")
+        await update.message.reply_text(_format_resume_reply(target_id, res))
+
+    async def handle_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message:
+            return
+        raw = " ".join(context.args).strip() if context.args else ""
+        if not raw:
+            await update.message.reply_text(
+                "Send updates like:\n/status Optratec Technologies | Data Analyst | Resume viewed"
+            )
+            return
+        await update.message.reply_text("⏳ Updating tracker DB...")
+        await _process_status_text(update.message.reply_text, raw, source_label="Manual Status")
+
+    async def handle_role_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message:
+            return
+        raw = " ".join(context.args).strip() if context.args else ""
+        if "|" not in raw:
+            await update.message.reply_text(
+                "Usage: <code>/role Company or ID | New Position</code>\n"
+                "Example: <code>/role Sciative Solutions | Jr. Software Developer</code>",
+                parse_mode="HTML",
+            )
+            return
+        await _process_status_text(update.message.reply_text, f"role: {raw}", source_label="Manual Role")
+
+    async def handle_remind_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message:
+            return
+        raw = " ".join(context.args).strip() if context.args else ""
+        if "|" not in raw:
+            await update.message.reply_text(
+                "Usage: <code>/remind YYYY-MM-DD HH:MM | Reminder Title | Optional Notes</code>\n"
+                "Example: <code>/remind 2027-01-30 10:00 | Complete GCP ML Cert | JioHotstar form</code>",
+                parse_mode="HTML",
+            )
+            return
+        parts = [p.strip() for p in raw.split("|")]
+        when_str = parts[0]
+        title = parts[1] if len(parts) > 1 else "Reminder"
+        notes = parts[2] if len(parts) > 2 else ""
+        try:
+            rem, cal_msg = await asyncio.to_thread(
+                ReminderService(profile).add_custom_reminder,
+                title,
+                when_str,
+                notes,
+            )
+            await update.message.reply_text(f"🗓️ Reminder #{rem.id} scheduled! ({cal_msg})")
+        except Exception as e:
+            await update.message.reply_text(f"❌ Could not schedule reminder ({e}).")
+
+    async def handle_sync_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message:
+            return
+        await update.message.reply_text("🔄 Checking Naukri Job Application Status page...")
+        res = await asyncio.to_thread(status_sync.fetch_and_sync_naukri_page)
+        if not res.get("ok"):
+            await update.message.reply_text(f"⚠️ {res.get('reason', 'Could not read Naukri status page.')}")
+            return
+        changes = res.get("changes") or []
+        await update.message.reply_text(_format_status_changes(changes), parse_mode="HTML")
+
+    async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message or not update.message.photo:
+            return
+        caption = (update.message.caption or "").strip().lower()
+        if not _is_status_bot(context) and not caption.startswith("/status") and "naukri" not in caption and "status" not in caption:
+            return
+        await update.message.reply_text("🔍 Reading statuses from your screenshot and updating DB...")
+        try:
+            photo = update.message.photo[-1]
+            tg_file = await context.bot.get_file(photo.file_id)
+            img_bytes = bytes(await tg_file.download_as_bytearray())
+            items = await asyncio.to_thread(status_sync.parse_screenshot_bytes, img_bytes, "image/jpeg")
+            if not items:
+                await update.message.reply_text("⚠️ Could not detect any company/status rows in that image.")
+                return
+            changes = await asyncio.to_thread(status_sync.apply_status_updates, items, "Naukri Screenshot")
+            await update.message.reply_text(_format_status_changes(changes), parse_mode="HTML")
+        except Exception as e:
+            await update.message.reply_text(f"❌ Error reading screenshot: {e}")
+
+    async def handle_text_dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not _is_authorized(update) or not update.message or not update.message.text:
+            return
+        if _is_status_bot(context):
+            await update.message.reply_text("⏳ Saving status update(s) to tracker DB...")
+            await _process_status_text(update.message.reply_text, update.message.text, source_label="Manual Status Chat")
+            return
+        await handle_reply(update, context)
 
     tokens = []
-    if settings.TELEGRAM_BOT_TOKEN:
-        tokens.append(settings.TELEGRAM_BOT_TOKEN)
-    if settings.OUTREACH_TELEGRAM_BOT_TOKEN and settings.OUTREACH_TELEGRAM_BOT_TOKEN not in tokens:
-        tokens.append(settings.OUTREACH_TELEGRAM_BOT_TOKEN)
+    for tok in (
+        settings.TELEGRAM_BOT_TOKEN,
+        settings.OUTREACH_TELEGRAM_BOT_TOKEN,
+        settings.STATUS_TELEGRAM_BOT_TOKEN,
+    ):
+        if tok and tok not in tokens:
+            tokens.append(tok)
 
     def _register_handlers(bot_app):
         bot_app.add_handler(CommandHandler("start", handle_start_cmd))
@@ -829,18 +1162,24 @@ def _run_telegram_service(
         bot_app.add_handler(CommandHandler("pending", handle_pending_cmd))
         bot_app.add_handler(CommandHandler("tracker", handle_tracker_cmd))
         bot_app.add_handler(CommandHandler("hunt", handle_hunt_cmd))
+        bot_app.add_handler(CommandHandler("status", handle_status_cmd))
+        bot_app.add_handler(CommandHandler("role", handle_role_cmd))
+        bot_app.add_handler(CommandHandler("remind", handle_remind_cmd))
+        bot_app.add_handler(CommandHandler("sync_status", handle_sync_status_cmd))
+        bot_app.add_handler(CommandHandler("naukri_status", handle_sync_status_cmd))
         bot_app.add_handler(CommandHandler("answer", handle_answer_cmd))
         bot_app.add_handler(CallbackQueryHandler(handle_callback))
-        bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_reply))
+        bot_app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+        bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_dispatch))
 
     def _run_periodic_cycle():
+        nonlocal naukri_sync_cooldown_until, naukri_block_notified
         if settings.SMTP_EMAIL and settings.SMTP_APP_PASSWORD:
             try:
                 mon = EmailMonitor(profile)
                 with Session(engine) as s:
                     summary = mon.scan_live_gmail_imap(s)
-                    for iv in summary.get("interviews", []):
-                        notifier.notify_interview_scheduled(iv, ics_path=iv.calendar_event_id)
+                    _dispatch_email_notifications(notifier, summary)
             except Exception as e:
                 console.print(f"[yellow]IMAP monitor cycle note: {e}[/yellow]")
         try:
@@ -848,15 +1187,98 @@ def _run_telegram_service(
         except Exception as e:
             console.print(f"[yellow]Reminder cycle note: {e}[/yellow]")
 
+        if settings.NAUKRI_STATUS_SYNC_ENABLED and time.monotonic() >= naukri_sync_cooldown_until:
+            try:
+                res = status_sync.fetch_and_sync_naukri_page()
+                if res.get("blocked"):
+                    naukri_sync_cooldown_until = time.monotonic() + 6 * 3600
+                    if not naukri_block_notified:
+                        naukri_block_notified = True
+                        notifier.send_telegram_message(
+                            "⚠️ <b>Naukri Status Sync Paused (Akamai Access Denied)</b>\n"
+                            "You can upload a screenshot of Naukri's <i>Job application status</i> page or type updates right here anytime to keep your DB updated.",
+                            channel="status",
+                        )
+                elif res.get("ok"):
+                    naukri_block_notified = False
+                    changed = [c for c in res.get("changes", []) if c.get("action") in ("created", "updated")]
+                    if changed:
+                        notifier.send_telegram_message(_format_status_changes(changed), channel="status")
+            except Exception as e:
+                console.print(f"[yellow]Naukri status sync cycle note: {e}[/yellow]")
+
     async def _run_all():
+        from telegram.error import Conflict, NetworkError, TimedOut
+
+        conflict_logged = set()
+
+        def _make_polling_error_cb(bot_tag: str):
+            def _on_polling_error(err):
+                if isinstance(err, Conflict):
+                    if bot_tag not in conflict_logged:
+                        conflict_logged.add(bot_tag)
+                        console.print(
+                            f"[yellow]Telegram bot {bot_tag}: another process is already polling this token (close duplicate terminals).[/yellow]"
+                        )
+                    return
+                if isinstance(err, (TimedOut, NetworkError)):
+                    console.print(f"[dim]Telegram bot {bot_tag} network blip ({type(err).__name__}), retrying...[/dim]")
+                    return
+                console.print(f"[yellow]Telegram bot {bot_tag} polling note: {err}[/yellow]")
+
+            return _on_polling_error
+
+        async def _on_app_error(update, context):
+            err = getattr(context, "error", None)
+            if isinstance(err, (TimedOut, NetworkError)):
+                console.print(f"[dim]Telegram transient network error ({type(err).__name__})[/dim]")
+                return
+            console.print(f"[yellow]Telegram handler note: {err}[/yellow]")
+
         apps = []
         for tok in tokens:
-            bot_app = ApplicationBuilder().token(tok).build()
+            bot_tag = tok.split(":", 1)[0]
+            bot_app = (
+                ApplicationBuilder()
+                .token(tok)
+                .connect_timeout(20.0)
+                .read_timeout(35.0)
+                .write_timeout(20.0)
+                .pool_timeout(10.0)
+                .get_updates_connect_timeout(20.0)
+                .get_updates_read_timeout(35.0)
+                .get_updates_pool_timeout(10.0)
+                .build()
+            )
             _register_handlers(bot_app)
-            await bot_app.initialize()
-            await bot_app.start()
-            await bot_app.updater.start_polling()
-            apps.append(bot_app)
+            bot_app.add_error_handler(_on_app_error)
+
+            started = False
+            for attempt in range(1, 4):
+                try:
+                    await bot_app.initialize()
+                    await bot_app.start()
+                    await bot_app.updater.start_polling(
+                        bootstrap_retries=5,
+                        error_callback=_make_polling_error_cb(bot_tag),
+                    )
+                    started = True
+                    apps.append(bot_app)
+                    break
+                except Exception as e:
+                    console.print(f"[yellow]Bot {bot_tag} startup attempt {attempt}/3 failed ({type(e).__name__}); retrying...[/yellow]")
+                    try:
+                        await bot_app.shutdown()
+                    except Exception:
+                        pass
+                    await asyncio.sleep(2.5 * attempt)
+
+            if not started:
+                console.print(f"[red]Skipped bot {bot_tag} after 3 connection attempts (check internet / Telegram access).[/red]")
+
+        if not apps:
+            console.print("[red]No Telegram bots could connect right now.[/red]")
+            return
 
         hunt_note = (
             f" + hunt every {hunt_interval_hours:g}h" if (hunt_fn and hunt_interval_hours > 0) else ""
@@ -893,11 +1315,25 @@ def _run_telegram_service(
             if mon_task:
                 mon_task.cancel()
             for bot_app in apps:
-                await bot_app.updater.stop()
-                await bot_app.stop()
-                await bot_app.shutdown()
+                try:
+                    if bot_app.updater and bot_app.updater.running:
+                        await bot_app.updater.stop()
+                except Exception:
+                    pass
+                try:
+                    if bot_app.running:
+                        await bot_app.stop()
+                except Exception:
+                    pass
+                try:
+                    await bot_app.shutdown()
+                except Exception:
+                    pass
 
-    asyncio.run(_run_all())
+    try:
+        asyncio.run(_run_all())
+    except KeyboardInterrupt:
+        console.print("[yellow]Stopping Telegram & monitor service...[/yellow]")
 
 
 @app.command()
@@ -909,6 +1345,94 @@ def telegram_bot(
     _run_telegram_service(profile, monitor=monitor)
 
 
+def _snapshot_tracker_counts() -> dict:
+    """Capture a baseline snapshot of application and outreach counts."""
+    from datetime import datetime, timezone
+
+    with Session(engine) as s:
+        apps = s.exec(select(Application)).all()
+        outs = s.exec(select(ColdOutreach)).all()
+        ivs = s.exec(select(Interview)).all()
+        return {
+            "captured_at": datetime.now(timezone.utc).replace(tzinfo=None),
+            "submitted": sum(1 for a in apps if a.status == ApplicationStatus.SUBMITTED),
+            "awaiting_approval": sum(1 for a in apps if a.status == ApplicationStatus.AWAITING_APPROVAL),
+            "queued": sum(1 for a in apps if a.status == ApplicationStatus.QUEUED),
+            "rejected": sum(1 for a in apps if a.status == ApplicationStatus.REJECTED),
+            "cold_sent": sum(1 for o in outs if o.status == OutreachStatus.SENT),
+            "interviews": len(ivs),
+        }
+
+
+def _report_autopilot_shutdown_summary(
+    start_snap: dict,
+    end_snap: Optional[dict] = None,
+    notify_telegram: bool = True,
+) -> dict:
+    """Compute, print, and send to Telegram how many applications and cold emails were sent during this run."""
+    from rich.panel import Panel
+
+    end = end_snap or _snapshot_tracker_counts()
+    start_ts = start_snap.get("captured_at")
+    apps_delta = max(0, end["submitted"] - start_snap.get("submitted", 0))
+    emails_delta = max(0, end["cold_sent"] - start_snap.get("cold_sent", 0))
+
+    session_apps: list[str] = []
+    if start_ts is not None:
+        with Session(engine) as s:
+            rows = s.exec(
+                select(Application, Job)
+                .join(Job)
+                .where(Application.status == ApplicationStatus.SUBMITTED)
+            ).all()
+            for a, j in rows:
+                upd = a.submitted_at or a.updated_at
+                upd_naive = upd.replace(tzinfo=None) if upd and getattr(upd, "tzinfo", None) else upd
+                if upd_naive and upd_naive >= start_ts:
+                    session_apps.append(f"{j.company} — {j.title} ({j.location})")
+
+    sent_this_session = max(apps_delta, len(session_apps)) if apps_delta > 0 else len(session_apps)
+    summary = {
+        "applications_sent_session": sent_this_session,
+        "cold_emails_sent_session": emails_delta,
+        "total_submitted": end["submitted"],
+        "total_cold_sent": end["cold_sent"],
+        "remaining_queued": end["queued"],
+        "awaiting_approval": end["awaiting_approval"],
+        "session_apps": session_apps,
+    }
+
+    list_block = "\n".join(f"  • {item}" for item in session_apps[:15])
+    console.print(
+        Panel.fit(
+            f"[bold green]Applications sent this session:[/bold green] {sent_this_session}\n"
+            f"[bold cyan]Cold emails sent this session:[/bold cyan] {emails_delta}\n"
+            f"[bold]Total submitted overall:[/bold] {end['submitted']} | [bold]Remaining in queue:[/bold] {end['queued']} | [bold]Awaiting approval:[/bold] {end['awaiting_approval']}"
+            + (f"\n\n[bold]Submitted during this run:[/bold]\n{list_block}" if list_block else ""),
+            title="[bold cyan]📊 Autopilot Session Wrap-Up[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+
+    if notify_telegram:
+        import html
+
+        tg_lines = [
+            "🛑 <b>AUTOPILOT STOPPED — SESSION SUMMARY</b>",
+            "",
+            f"✅ <b>Applications sent this run:</b> {sent_this_session}",
+            f"📧 <b>Cold emails sent this run:</b> {emails_delta}",
+            f"📊 <b>Overall totals:</b> {end['submitted']} submitted | {end['queued']} queued | {end['awaiting_approval']} awaiting approval",
+        ]
+        if session_apps:
+            tg_lines.append("")
+            tg_lines.append("<b>Submitted this session:</b>")
+            tg_lines.extend(f"• {html.escape(item)}" for item in session_apps[:12])
+        NotificationDispatcher().send_telegram_message("\n".join(tg_lines), channel="jobs")
+
+    return summary
+
+
 @app.command()
 def autopilot(
     limit: int = typer.Option(50, help="Max jobs to discover per platform per hunt cycle"),
@@ -916,27 +1440,53 @@ def autopilot(
     hunt_hours: float = typer.Option(6.0, help="Hours between automatic hunt cycles (0 = startup hunt only)"),
     auto: bool = typer.Option(False, help="Auto-submit applications without pausing for review"),
     no_hunt: bool = typer.Option(False, "--no-hunt", help="Skip initial discovery/apply hunt and start monitor immediately"),
+    platform: Optional[List[str]] = typer.Option(None, "--platform", "-p", help="Filter batch applies by portal(s), e.g. -p indeed -p linkedin"),
 ):
     """MASTER COMMAND: Run discover -> evaluate -> apply -> outreach, then continuously monitor Gmail, reminders & Telegram bots."""
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
-    console.print("[bold cyan]🚀 Starting Job Finder AI Autopilot...[/bold cyan]")
+    start_snap = _snapshot_tracker_counts()
+    console.print(
+        f"[bold cyan]🚀 Starting Job Finder AI Autopilot...[/bold cyan] "
+        f"[dim](Baseline: {start_snap['submitted']} submitted, {start_snap['queued']} queued, {start_snap['cold_sent']} cold emails sent)[/dim]"
+    )
 
     def _hunt():
-        return _run_hunt_pipeline(profile, limit=limit, batch=batch, auto=auto)
+        return _run_hunt_pipeline(profile, limit=limit, batch=batch, auto=auto, platforms=platform)
 
-    if not no_hunt:
-        console.print("[bold blue]Running startup hunt cycle (discover -> evaluate -> apply -> outreach)...[/bold blue]")
-        res = _hunt()
-        console.print(f"[bold green]Startup hunt complete:[/bold green] {res}")
+    try:
+        if not no_hunt:
+            console.print("[bold blue]Running startup hunt cycle (discover -> evaluate -> apply -> outreach)...[/bold blue]")
+            res = _hunt()
+            console.print(f"[bold green]Startup hunt complete:[/bold green] {res}")
 
-    _run_telegram_service(
-        profile,
-        monitor=True,
-        hunt_fn=_hunt,
-        hunt_interval_hours=hunt_hours,
-        default_batch=batch,
-        auto_submit=True if auto else None,
-    )
+        _run_telegram_service(
+            profile,
+            monitor=True,
+            hunt_fn=_hunt,
+            hunt_interval_hours=hunt_hours,
+            default_batch=batch,
+            auto_submit=True if auto else None,
+            default_platforms=platform,
+        )
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _report_autopilot_shutdown_summary(start_snap, notify_telegram=True)
+
+
+def _dispatch_email_notifications(notifier: NotificationDispatcher, summary: dict) -> None:
+    """Send Telegram notifications for genuine interviews and body-classified application updates."""
+    for interview in summary.get("interviews", []):
+        notifier.notify_interview_scheduled(interview, ics_path=interview.calendar_event_id)
+    for upd in summary.get("updates", []):
+        notifier.notify_application_email_update(
+            category=upd.get("category", ""),
+            company=upd.get("company", "Company"),
+            role=upd.get("role"),
+            subject=upd.get("subject", ""),
+            summary=upd.get("summary", ""),
+            link=upd.get("link"),
+        )
 
 
 @app.command()
@@ -944,7 +1494,7 @@ def check_emails(
     mock: bool = typer.Option(False, "--mock", help="Run offline sample email test instead of live Gmail IMAP"),
     days: int = typer.Option(7, help="Number of past days to scan in Gmail IMAP"),
 ):
-    """Scan Gmail IMAP inbox for interview invitations, assessments, and rejections."""
+    """Scan Gmail IMAP inbox for interviews, assessments, in-review, proceeding, rejections, and bounces."""
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
     monitor = EmailMonitor(profile)
     notifier = NotificationDispatcher()
@@ -956,30 +1506,52 @@ def check_emails(
                     "id": "email_test_interview_mock_1",
                     "sender": "talent@acme-ai.com",
                     "subject": "Interview Invitation: ML Engineer at Acme AI",
-                    "body": "Hi Krishita,\nWe would like to schedule a Technical Round on 2026-12-26 15:00 IST. Join via Google Meet: https://meet.google.com/xyz-abcd-efg",
+                    "body": "Hi Krishita,\nWe would like to invite you to an interview (Technical Round) on 2026-12-26 15:00 IST. Join via Google Meet: https://meet.google.com/xyz-abcd-efg",
                 }
             ]
             summary = monitor.scan_inbox_messages(sample_emails, session)
         else:
             summary = monitor.scan_live_gmail_imap(session, lookback_days=days)
 
-        for interview in summary.get("interviews", []):
-            notifier.notify_interview_scheduled(interview, ics_path=interview.calendar_event_id)
+        _dispatch_email_notifications(notifier, summary)
 
         console.print(
             f"[bold green]Email scan finished:[/bold green] scanned={summary.get('scanned', len(summary.get('interviews', [])))}, "
             f"interviews={len(summary.get('interviews', []))}, "
+            f"proceeding={len(summary.get('proceeding', []))}, "
+            f"in_review={len(summary.get('in_review', []))}, "
             f"assessments={len(summary.get('assessments', []))}, "
             f"rejections={len(summary.get('rejections', []))}, "
             f"bounces={len(summary.get('bounces', []))}"
         )
 
 
+@app.command("sync-naukri-status")
+def sync_naukri_status():
+    """Navigate to Naukri's Job Application Status page (`myapply/historypage`) and sync DB updates."""
+    res = NaukriStatusSync().fetch_and_sync_naukri_page()
+    if not res.get("ok"):
+        console.print(f"[yellow]{res.get('reason', 'Could not sync Naukri status page.')}[/yellow]")
+        return
+    changes = res.get("changes") or []
+    console.print(f"[bold green]Naukri status sync finished:[/bold green] {len(changes)} item(s) checked.")
+    for ch in changes:
+        console.print(f"  - [{ch['action']}] {ch['company']} | {ch['role']} -> {ch['status']} ({ch['badge']})")
+
+
 @app.command()
-def tracker():
+def tracker(
+    platform: Optional[str] = typer.Option(None, "--platform", "-p", help="Filter tracker table by portal (e.g. indeed, linkedin, naukri)"),
+):
     """Display the live application, cold outreach, and interview tracker tables."""
     with Session(engine) as session:
-        statement = select(Application, Job).join(Job)
+        statement = (
+            select(Application, Job)
+            .join(Job)
+            .order_by(Application.fit_score.desc(), Application.id.asc())
+        )
+        if platform:
+            statement = statement.where(Job.platform == platform.strip().lower())
         results = session.exec(statement).all()
 
         table = Table(title="Live Job Application & Interview Tracker", border_style="cyan")
