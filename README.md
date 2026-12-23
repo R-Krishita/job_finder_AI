@@ -53,6 +53,7 @@ playwright install chromium
    - `GEMINI_API_KEY` (and optional `OPENAI_API_KEY`)
    - `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` (Jobs/Interviews bot)
    - `OUTREACH_TELEGRAM_BOT_TOKEN` & `OUTREACH_TELEGRAM_CHAT_ID` (Cold Email bot)
+   - `STATUS_TELEGRAM_BOT_TOKEN` & `STATUS_TELEGRAM_CHAT_ID` (3rd bot for manual/Naukri status updates & status screenshots)
    - `SMTP_EMAIL` & `SMTP_APP_PASSWORD` (used for both outbound cold emails and inbound Gmail IMAP scanning)
    - Optional platform credentials (`LINKEDIN_*`, `NAUKRI_*`, `INDEED_*`)
    - `APPLICATION_MODE=semi_autonomous`
@@ -76,14 +77,18 @@ Useful flags:
 - `--no-hunt` — skip startup discovery/apply pass and start monitoring + Telegram bots immediately
 - `--hunt-hours 0` — run startup hunt once, then keep monitoring
 - `--limit 20 --batch 10` — customize discovery count and application batch size
+- `--platform indeed` / `-p linkedin` — filter batches by specific portal(s)
 - `--auto` — auto-submit without review pause
 
 ### Telegram Bot Commands
 - `/start` or `/help` — show bot status and available commands
-- `/next [N]` (or tap **Process Next Batch**) — run the next batch of `QUEUED` applications (defaults to `5` or your `--batch` setting)
+- `/next [portal] [N]` (or tap **Indeed / LinkedIn / Process Next Automated Batch**) — run the next batch of `QUEUED` applications (defaults to automated portals ordered by fit score, or filter e.g. `/next linkedin`, `/next indeed 5`)
 - `/pending` — re-push active approval & cold-email drafts with fresh inline buttons
-- `/tracker` — view a summary of applications, cold emails, and interviews
+- `/tracker [portal]` — view applications ordered by fit score (or filter e.g. `/tracker linkedin`)
 - `/hunt` — trigger a `discover -> evaluate -> apply -> outreach` cycle from Telegram
+- `/status <text>` — update tracker status manually (or simply text/drop a Naukri screenshot in the 3rd Status bot)
+- `/role <Company or ID | New Role>` — change the applied position title in the tracker DB (or text `role: Company | New Role` in `Job_Update`)
+- `/sync_status` — attempt live sync from Naukri's `myapply/historypage` status page
 - `/answer <id> 1=..., 2=...` — supply answers to paused screening questions
 
 ### Individual CLI Commands
@@ -91,7 +96,7 @@ Useful flags:
 # Pipeline steps
 .\.venv\Scripts\python.exe main.py discover --limit 50
 .\.venv\Scripts\python.exe main.py evaluate
-.\.venv\Scripts\python.exe main.py apply --batch 5
+.\.venv\Scripts\python.exe main.py apply --batch 5 --platform indeed
 .\.venv\Scripts\python.exe main.py outreach
 
 # Cold outreach management
@@ -102,10 +107,13 @@ Useful flags:
 
 # Application & interview tracking
 .\.venv\Scripts\python.exe main.py tracker
+.\.venv\Scripts\python.exe main.py tracker --platform linkedin
 .\.venv\Scripts\python.exe main.py update-status 1 SUBMITTED --notes "Submitted manually"
+.\.venv\Scripts\python.exe main.py update-role "Sciative Solutions" "Jr. Software Developer"
 .\.venv\Scripts\python.exe main.py add-interview "Company" "2026-12-29 15:00" --role "ML Engineer" --link "https://meet.google.com/..."
 .\.venv\Scripts\python.exe main.py check-emails --days 7
 .\.venv\Scripts\python.exe main.py check-reminders
+.\.venv\Scripts\python.exe main.py sync-naukri-status
 .\.venv\Scripts\python.exe main.py telegram-bot
 ```
 
