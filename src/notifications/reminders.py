@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict
+from typing import Dict, Optional
+from dateutil import parser as dateutil_parser
 from sqlmodel import Session, select
 
 from config.settings import settings
@@ -11,6 +12,7 @@ from src.models import (
     Application,
     ApplicationStatus,
     ColdOutreach,
+    CustomReminder,
     Interview,
     InterviewStatus,
     Job,
@@ -42,8 +44,65 @@ class ReminderService:
         self.prep_coach = InterviewPrepCoach(profile)
         self.calendar_sync = CalendarSync()
 
+    def add_custom_reminder(
+        self,
+        title: str,
+        due_str: str,
+        notes: str = "",
+        job_url: Optional[str] = None,
+        application_id: Optional[int] = None,
+        notify: bool = True,
+    ) -> tuple[CustomReminder, str]:
+        """Save a custom reminder, email its .ics Google Calendar invite, and confirm in Telegram."""
+        ist = timezone(timedelta(hours=5, minutes=30))
+        dt = dateutil_parser.parse(due_str, fuzzy=True, default=datetime(2027, 1, 1, 10, 0))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ist)
+        dt_utc = dt.astimezone(timezone.utc)
+
+        with Session(engine) as session:
+            rem = CustomReminder(
+                title=title.strip(),
+                due_at=dt_utc,
+                notes=notes.strip() or None,
+                job_url=job_url,
+                application_id=application_id,
+            )
+            session.add(rem)
+            session.commit()
+            session.refresh(rem)
+
+            ics_path, cal_msg = self.calendar_sync.sync_reminder(
+                title=rem.title,
+                due_at=dt,
+                notes=rem.notes or "",
+                job_url=rem.job_url,
+                reminder_id=rem.id,
+            )
+            rem.calendar_event_id = ics_path
+            session.add(rem)
+            session.commit()
+            session.refresh(rem)
+
+        if notify:
+            self.notifier.notify_custom_reminder(
+                title=rem.title,
+                due_at=dt,
+                notes=rem.notes,
+                job_url=rem.job_url,
+                application_id=rem.application_id,
+                is_due_now=False,
+                ics_path=rem.calendar_event_id,
+            )
+        return rem, cal_msg
+
     def run_all_reminders(self, force_followups: bool = False) -> Dict[str, int]:
-        stats = {"app_followups": 0, "outreach_reminders": 0, "interview_prep_reminders": 0}
+        stats = {
+            "app_followups": 0,
+            "outreach_reminders": 0,
+            "interview_prep_reminders": 0,
+            "custom_reminders": 0,
+        }
         now = datetime.now(timezone.utc)
         followup_cutoff = now - timedelta(days=settings.FOLLOWUP_REMINDER_DAYS)
         prep_window_end = now + timedelta(days=settings.INTERVIEW_PREP_REMINDER_DAYS)
@@ -108,6 +167,25 @@ class ReminderService:
                     interview.prep_reminder_sent = True
                     session.add(interview)
                     stats["interview_prep_reminders"] += 1
+
+            # 4. Due Custom Reminders (certifications, application deadlines, etc.)
+            rem_stmt = select(CustomReminder).where(CustomReminder.sent == False)  # noqa: E712
+            ist = timezone(timedelta(hours=5, minutes=30))
+            for rem in session.exec(rem_stmt).all():
+                if _as_utc(rem.due_at) <= now:
+                    self.notifier.notify_custom_reminder(
+                        title=rem.title,
+                        due_at=_as_utc(rem.due_at).astimezone(ist),
+                        notes=rem.notes,
+                        job_url=rem.job_url,
+                        application_id=rem.application_id,
+                        is_due_now=True,
+                        ics_path=rem.calendar_event_id,
+                    )
+                    rem.sent = True
+                    rem.sent_at = now
+                    session.add(rem)
+                    stats["custom_reminders"] += 1
 
             session.commit()
         return stats

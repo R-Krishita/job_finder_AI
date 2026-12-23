@@ -18,6 +18,7 @@ from src.database.db import record_interview
 from src.models import (
     Interview,
     InterviewStatus,
+    ProcessedEmail,
     Application,
     ApplicationStatus,
     Job,
@@ -91,6 +92,11 @@ class EmailMonitor:
         "zoom.us",
         "teams.microsoft.com",
         "application",
+        "applying",
+        "under review",
+        "moving forward",
+        "next step",
+        "reviewing",
         "regret",
         "unfortunately",
         "offer",
@@ -199,8 +205,16 @@ class EmailMonitor:
         return True
 
     def scan_inbox_messages(self, emails: List[Dict[str, str]], session: Session) -> Dict[str, list]:
-        """Classify a batch of email dicts, update Application/Interview DB, and sync Calendar."""
-        summary: Dict[str, list] = {"interviews": [], "assessments": [], "rejections": [], "bounces": []}
+        """Classify a batch of email dicts using full body, update Application/Interview DB, and sync Calendar."""
+        summary: Dict[str, list] = {
+            "interviews": [],
+            "assessments": [],
+            "proceeding": [],
+            "in_review": [],
+            "rejections": [],
+            "bounces": [],
+            "updates": [],
+        }
         now = datetime.now(timezone.utc)
 
         for email_msg in emails:
@@ -217,16 +231,31 @@ class EmailMonitor:
             if self._handle_bounce_message(session, sender_addr, subject, body, summary):
                 continue
 
-            # Deduplicate already-processed message IDs
-            existing_int = session.exec(select(Interview).where(Interview.source_message_id == msg_id)).first()
-            if existing_int:
+            # Deduplicate already-processed message IDs across both Interview and ProcessedEmail
+            if session.exec(select(ProcessedEmail).where(ProcessedEmail.message_id == msg_id)).first():
+                continue
+            if session.exec(select(Interview).where(Interview.source_message_id == msg_id)).first():
                 continue
 
             classification = self.parser.parse(subject, sender, body)
             app, job = self._find_matching_job_and_app(session, classification.company, sender_addr)
+            comp_label = classification.company or (job.company if job else "Company")
+            role_label = classification.role or (job.title if job else None)
+            note_summary = classification.action_required or subject[:120]
+
+            session.add(
+                ProcessedEmail(
+                    message_id=msg_id,
+                    category=classification.category,
+                    company=comp_label[:120] if comp_label else None,
+                    subject=subject[:200],
+                    processed_at=now,
+                )
+            )
+            session.commit()
 
             if classification.category == "INTERVIEW_INVITATION":
-                logger.info(f"Interview detected from {classification.company} for {classification.role}!")
+                logger.info(f"Interview detected from {comp_label} for {role_label}!")
                 if app:
                     app.status = ApplicationStatus.INTERVIEW_SCHEDULED
                     app.updated_at = now
@@ -235,8 +264,8 @@ class EmailMonitor:
                 scheduled_dt = self._parse_scheduled_dt(classification.scheduled_datetime)
                 interview = Interview(
                     application_id=app.id if app else None,
-                    company=classification.company or (job.company if job else "Unknown Company"),
-                    role_title=classification.role or (job.title if job else None),
+                    company=comp_label,
+                    role_title=role_label,
                     interview_stage=classification.interview_stage or "Technical Round",
                     scheduled_at=scheduled_dt,
                     meeting_link=classification.meeting_link,
@@ -270,20 +299,72 @@ class EmailMonitor:
             elif classification.category == "ASSESSMENT":
                 if app:
                     app.status = ApplicationStatus.ASSESSMENT_SENT
-                    app.notes = f"Assessment email: {subject[:120]}"
+                    app.notes = f"Assessment: {note_summary[:140]}"
                     app.updated_at = now
                     session.add(app)
                     session.commit()
-                summary["assessments"].append({"company": classification.company, "subject": subject, "link": classification.meeting_link})
+                item = {
+                    "category": "ASSESSMENT",
+                    "company": comp_label,
+                    "role": role_label,
+                    "subject": subject,
+                    "summary": note_summary,
+                    "link": classification.meeting_link,
+                }
+                summary["assessments"].append(item)
+                summary["updates"].append(item)
+
+            elif classification.category == "PROCEEDING_FORWARD":
+                if app:
+                    app.notes = f"Moving forward: {note_summary[:140]}"
+                    app.updated_at = now
+                    session.add(app)
+                    session.commit()
+                item = {
+                    "category": "PROCEEDING_FORWARD",
+                    "company": comp_label,
+                    "role": role_label,
+                    "subject": subject,
+                    "summary": note_summary,
+                    "link": classification.meeting_link,
+                }
+                summary["proceeding"].append(item)
+                summary["updates"].append(item)
+
+            elif classification.category == "IN_REVIEW":
+                if app:
+                    app.notes = f"In review: {note_summary[:140]}"
+                    app.updated_at = now
+                    session.add(app)
+                    session.commit()
+                item = {
+                    "category": "IN_REVIEW",
+                    "company": comp_label,
+                    "role": role_label,
+                    "subject": subject,
+                    "summary": note_summary,
+                    "link": None,
+                }
+                summary["in_review"].append(item)
+                summary["updates"].append(item)
 
             elif classification.category == "REJECTION":
                 if app:
                     app.status = ApplicationStatus.REJECTED
-                    app.notes = f"Rejection email: {subject[:120]}"
+                    app.notes = f"Rejection: {note_summary[:140]}"
                     app.updated_at = now
                     session.add(app)
                     session.commit()
-                summary["rejections"].append({"company": classification.company, "subject": subject})
+                item = {
+                    "category": "REJECTION",
+                    "company": comp_label,
+                    "role": role_label,
+                    "subject": subject,
+                    "summary": note_summary,
+                    "link": None,
+                }
+                summary["rejections"].append(item)
+                summary["updates"].append(item)
 
         return summary
 
