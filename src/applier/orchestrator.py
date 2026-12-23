@@ -20,6 +20,7 @@ from src.ai.resume_tailor import ResumeTailor
 from src.ai.contact_extractor import extract_contacts_from_text
 from src.ai.cold_email import ColdEmailDrafter
 from src.ai.interview_prep import InterviewPrepCoach
+from src.discovery.jd_enrichment import enrich_job_for_review, exceeds_max_experience, is_thin_jd
 from src.applier.browser import BrowserManager
 from src.applier.linkedin import LinkedInApplier
 from src.applier.naukri import NaukriApplier
@@ -91,6 +92,8 @@ class ApplicationOrchestrator:
             return None
 
         draft = self.cold_drafter.draft(job, recipient_name=contacts.contact_name)
+        cover_letter_text = self.cold_drafter.draft_cover_letter(job, recipient_name=contacts.contact_name)
+        cover_letter_path = self.cold_drafter.render_cover_letter_pdf(job, cover_letter_text)
         attachment = resume_pdf_path or self.resume_tailor.resolve_resume_pdf(job)
         outreach = ColdOutreach(
             job_id=job.id,
@@ -100,6 +103,8 @@ class ApplicationOrchestrator:
             subject=draft["subject"],
             body=draft["body"],
             attachment_path=attachment,
+            cover_letter_text=cover_letter_text,
+            cover_letter_path=cover_letter_path,
             status=OutreachStatus.AWAITING_APPROVAL,
         )
         session.add(outreach)
@@ -215,15 +220,24 @@ class ApplicationOrchestrator:
             auto_submit=auto_submit,
             user_answers=user_answers,
         )
-        # Capture ONLY job description text (never Easy Apply modal dropdowns containing user's own emails)
+        # Capture ONLY job description & experience header (never Easy Apply modal dropdowns)
         try:
             jd_loc = page.locator(
-                ".jobs-description__content, .jobs-box__html-content, #job-details, "
-                "#jobDescriptionText, .jobsearch-JobComponent-description, .job-desc"
+                ".jobs-description__content, .jobs-box__html-content, .jobs-description-content__text, "
+                "#job-details, #jobDescriptionText, .jobsearch-JobComponent-description, "
+                ".job-desc, .styles_JDC__dang-inner-html__h0K4t, [class*='dag__jd-container']"
             )
             outcome["page_text"] = jd_loc.first.inner_text(timeout=2000) if jd_loc.count() else ""
         except Exception:
             outcome["page_text"] = ""
+        try:
+            exp_loc = page.locator(
+                ".styles_jhc__exp__k_giM, .expwdth, .exp-wrap, "
+                ".jobs-unified-top-card__job-insight, [data-testid='jobsearch-JobInfoHeader-subtitle']"
+            )
+            outcome["exp_text"] = exp_loc.first.inner_text(timeout=1500) if exp_loc.count() else ""
+        except Exception:
+            outcome["exp_text"] = ""
         return outcome
 
     def _persist_apply_outcome(
@@ -239,15 +253,35 @@ class ApplicationOrchestrator:
         status = outcome.get("status", "FAILED")
         screenshot = outcome.get("screenshot")
         reason = outcome.get("reason", "")
-        qa_log = outcome.get("qa_log") or {}
-        pending_questions = outcome.get("questions") or []
+        qa_log = dict(outcome.get("qa_log") or {})
+        fill_errors = qa_log.pop("__errors__", {})
+        if not isinstance(fill_errors, dict):
+            fill_errors = {}
+        pending_questions = [dict(q) for q in (outcome.get("questions") or [])]
+        if pending_questions and fill_errors:
+            for q in pending_questions:
+                lbl = str(q.get("label") or "")
+                if not q.get("error") and lbl in fill_errors:
+                    q["error"] = fill_errors[lbl]
         extra_text = outcome.get("page_text") or ""
+        exp_hint = outcome.get("exp_text") or ""
+        needs_review_card = status in ("READY_FOR_SUBMIT", "NEEDS_HUMAN", "EXTERNAL_APPLY") or status not in (
+            "SUBMITTED",
+            "ALREADY_APPLIED",
+            "NEEDS_ANSWERS",
+        )
+        if enrich_job_for_review(job, raw_jd=extra_text, exp_hint=exp_hint, fetch_if_thin=needs_review_card):
+            session.add(job)
 
         contacts = self._extract_hr_contacts(f"{job.description or ''}\n{extra_text}")
 
         qa_state = self._load_qa_state(app)
         qa_state["filled"].update(qa_log)
         qa_state["pending_questions"] = pending_questions if status == "NEEDS_ANSWERS" else []
+        if fill_errors:
+            qa_state["last_errors"] = fill_errors
+        else:
+            qa_state.pop("last_errors", None)
 
         app.tailored_resume_path = resume_pdf_path or app.tailored_resume_path
         app.screening_qa_json = json.dumps(qa_state, ensure_ascii=False)
@@ -255,6 +289,33 @@ class ApplicationOrchestrator:
             app.submission_screenshot = screenshot
         app.notes = reason[:500]
         app.updated_at = now
+
+        results["last_status"] = status
+        results["last_reason"] = reason
+        qa_errors = [
+            f"{q.get('label', 'Field')}: {q['error']}"
+            for q in pending_questions
+            if q.get("error")
+        ]
+        for k, v in fill_errors.items():
+            entry = f"{k}: {v}"
+            if entry not in qa_errors:
+                qa_errors.append(entry)
+        results["qa_errors"] = qa_errors
+
+        if status not in ("SUBMITTED", "ALREADY_APPLIED"):
+            prefs = getattr(getattr(self, "profile", None), "job_preferences", None)
+            max_exp = getattr(prefs, "max_experience_years", 3.0) if prefs else 3.0
+            exp_disq = exceeds_max_experience(job, max_exp)
+            if exp_disq:
+                app.status = ApplicationStatus.SKIPPED
+                app.notes = exp_disq[:500]
+                results["skipped"] = results.get("skipped", 0) + 1
+                results["last_status"] = "SKIPPED"
+                results["last_reason"] = exp_disq
+                session.add(app)
+                session.commit()
+                return
 
         if status == "SUBMITTED":
             app.status = ApplicationStatus.SUBMITTED
@@ -268,7 +329,7 @@ class ApplicationOrchestrator:
         elif status == "NEEDS_ANSWERS":
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
-            self.notifier.notify_questions_required(job, app, pending_questions, screenshot)
+            self.notifier.notify_questions_required(job, app, pending_questions, screenshot, reason=reason)
         elif status == "ALREADY_APPLIED":
             app.status = ApplicationStatus.SUBMITTED
             app.submitted_at = app.submitted_at or now
@@ -282,6 +343,14 @@ class ApplicationOrchestrator:
         else:
             app.status = ApplicationStatus.FAILED
             results["failed"] += 1
+            fail_reason = reason or "Application automation failed on portal."
+            self.notifier.notify_manual_action_required(
+                job,
+                app,
+                f"Attempt failed ({fail_reason}) — open link to apply manually.",
+                screenshot,
+                hr_phone=contacts.primary_phone,
+            )
 
         session.add(app)
         session.commit()
@@ -301,6 +370,39 @@ class ApplicationOrchestrator:
             return False
         return True
 
+    def _enrich_handoff_jobs(self, session: Session, handoff_items: List[tuple], page=None) -> None:
+        """Ensure manual-review handoff jobs have full JD & experience_required scraped before notifying Telegram."""
+        needs_browser: List[Job] = []
+        for item in handoff_items:
+            job = item[1]
+            if enrich_job_for_review(job, fetch_if_thin=True):
+                session.add(job)
+            if is_thin_jd(job.description) or not (job.experience_required or "").strip():
+                needs_browser.append(job)
+
+        if needs_browser and page is not None:
+            for job in needs_browser:
+                if enrich_job_for_review(job, page=page, fetch_if_thin=True):
+                    session.add(job)
+        elif needs_browser:
+            try:
+                from playwright.sync_api import sync_playwright
+
+                with sync_playwright() as pw:
+                    ctx = self.browser_mgr.launch_persistent_context(pw)
+                    scrape_page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                    self.browser_mgr.apply_stealth_to_page(scrape_page)
+                    try:
+                        for job in needs_browser:
+                            if enrich_job_for_review(job, page=scrape_page, fetch_if_thin=True):
+                                session.add(job)
+                    finally:
+                        ctx.close()
+            except Exception as e:
+                logger.debug(f"Playwright JD enrichment skipped for handoff items: {e}")
+
+        session.commit()
+
     def _direct_handoff_outcome(self, job: Job) -> Dict[str, Any]:
         return {
             "status": "EXTERNAL_APPLY",
@@ -314,8 +416,10 @@ class ApplicationOrchestrator:
         max_batch: int = 5,
         auto_submit: Optional[bool] = None,
         dry_run: bool = False,
+        include_manual_portals: bool = False,
+        platforms: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Process queued applications via Playwright up to daily limit."""
+        """Process queued applications via Playwright ordered by highest fit_score first, optionally filtered by portal."""
         results = {
             "processed": 0,
             "awaiting_approval": 0,
@@ -327,6 +431,7 @@ class ApplicationOrchestrator:
         should_auto_submit = (
             auto_submit if auto_submit is not None else (settings.APPLICATION_MODE == "autonomous")
         )
+        target_platforms = {p.strip().lower() for p in platforms if p and p.strip()} if platforms else None
 
         with Session(engine) as session:
             applied_today = self.get_applications_submitted_today(session)
@@ -337,20 +442,41 @@ class ApplicationOrchestrator:
                 return results
 
             statement = (
-                select(Application)
+                select(Application, Job)
+                .join(Job)
                 .where(Application.status == ApplicationStatus.QUEUED)
-                .limit(min(max_batch, remaining_quota))
+                .order_by(Application.fit_score.desc(), Application.id.asc())
             )
-            queued = list(session.exec(statement).all())
-            if not queued:
+            all_queued = list(session.exec(statement).all())
+            if not all_queued:
                 logger.info("No QUEUED applications found.")
                 return results
 
+            if target_platforms:
+                eligible = [
+                    (app, job)
+                    for app, job in all_queued
+                    if (job.platform or "").lower() in target_platforms
+                ]
+            else:
+                # Prioritize platforms AI can submit automatically (LinkedIn, Indeed) sorted highest fit_score -> lowest;
+                # skip manual-handoff portals (Naukri, Google, Glassdoor) unless include_manual_portals=True.
+                eligible = [
+                    (app, job)
+                    for app, job in all_queued
+                    if include_manual_portals or self._needs_browser_for_apply(job)
+                ]
+            # Sort strictly by automated-first, then highest fit_score -> lowest
+            eligible.sort(
+                key=lambda pair: (not self._needs_browser_for_apply(pair[1]), -(pair[0].fit_score or 0.0), pair[0].id or 0)
+            )
+            selected = eligible[: min(max_batch, remaining_quota)]
+            if not selected:
+                logger.info("No matching QUEUED applications found for selected portal(s).")
+                return results
+
             prepared: List[tuple[Application, Job, str]] = []
-            for app in queued:
-                job = session.get(Job, app.job_id)
-                if not job:
-                    continue
+            for app, job in selected:
                 pdf_path = self.resume_tailor.resolve_resume_pdf(job)
                 prepared.append((app, job, pdf_path))
 
@@ -375,10 +501,12 @@ class ApplicationOrchestrator:
             browser_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if self._needs_browser_for_apply(job)]
             handoff_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if not self._needs_browser_for_apply(job)]
 
-            for app, job, pdf_path in handoff_items:
-                results["processed"] += 1
-                outcome = self._direct_handoff_outcome(job)
-                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+            if handoff_items and not browser_items:
+                self._enrich_handoff_jobs(session, handoff_items)
+                for app, job, pdf_path in handoff_items:
+                    results["processed"] += 1
+                    outcome = self._direct_handoff_outcome(job)
+                    self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
 
             if browser_items:
                 from playwright.sync_api import sync_playwright
@@ -389,6 +517,13 @@ class ApplicationOrchestrator:
                     self.browser_mgr.apply_stealth_to_page(page)
 
                     try:
+                        if handoff_items:
+                            self._enrich_handoff_jobs(session, handoff_items, page=page)
+                            for app, job, pdf_path in handoff_items:
+                                results["processed"] += 1
+                                outcome = self._direct_handoff_outcome(job)
+                                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+
                         for app, job, pdf_path in browser_items:
                             results["processed"] += 1
                             logger.info(f"Applying via Playwright: {job.company} - {job.title} [{job.platform}]")
@@ -431,10 +566,12 @@ class ApplicationOrchestrator:
             browser_items = [item for item in prepared if self._needs_browser_for_apply(item[1])]
             handoff_items = [item for item in prepared if not self._needs_browser_for_apply(item[1])]
 
-            for app, job, pdf_path, _ in handoff_items:
-                results["processed"] += 1
-                outcome = self._direct_handoff_outcome(job)
-                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+            if handoff_items and not browser_items:
+                self._enrich_handoff_jobs(session, handoff_items)
+                for app, job, pdf_path, _ in handoff_items:
+                    results["processed"] += 1
+                    outcome = self._direct_handoff_outcome(job)
+                    self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
 
             if browser_items:
                 from playwright.sync_api import sync_playwright
@@ -444,6 +581,13 @@ class ApplicationOrchestrator:
                     page = context.pages[0] if context.pages else context.new_page()
                     self.browser_mgr.apply_stealth_to_page(page)
                     try:
+                        if handoff_items:
+                            self._enrich_handoff_jobs(session, handoff_items, page=page)
+                            for app, job, pdf_path, _ in handoff_items:
+                                results["processed"] += 1
+                                outcome = self._direct_handoff_outcome(job)
+                                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+
                         for app, job, pdf_path, user_answers in browser_items:
                             results["processed"] += 1
                             outcome = self._run_platform_apply(
@@ -466,6 +610,9 @@ class ApplicationOrchestrator:
             "failed": 0,
             "outreach_drafted": 0,
             "parsed_answers": {},
+            "qa_errors": [],
+            "last_status": "",
+            "last_reason": "",
         }
         with Session(engine) as session:
             app = session.get(Application, app_id)
@@ -544,11 +691,13 @@ class ApplicationOrchestrator:
 
                 results["processed"] += 1
                 job = session.get(Job, item.job_id)
+                extra_docs = [item.cover_letter_path] if item.cover_letter_path else None
                 ok, detail = self.email_sender.send_email(
                     to_email=item.recipient_email,
                     subject=item.subject,
                     body=item.body,
                     attachment_path=item.attachment_path,
+                    extra_attachments=extra_docs,
                 )
                 now = datetime.now(timezone.utc)
                 item.updated_at = now
@@ -587,9 +736,17 @@ class ApplicationOrchestrator:
                 return None
 
             if instruction:
-                revised = self.cold_drafter.revise(job, item.subject, item.body, instruction)
-                item.subject = revised["subject"]
-                item.body = revised["body"]
+                inst_low = instruction.lower()
+                if "cover_letter:" in inst_low or "cover letter" in inst_low:
+                    base_cl = item.cover_letter_text or self.cold_drafter.draft_cover_letter(
+                        job, recipient_name=item.recipient_name
+                    )
+                    item.cover_letter_text = self.cold_drafter.revise_cover_letter(job, base_cl, instruction)
+                    item.cover_letter_path = self.cold_drafter.render_cover_letter_pdf(job, item.cover_letter_text)
+                if not inst_low.strip().startswith("cover_letter:"):
+                    revised = self.cold_drafter.revise(job, item.subject, item.body, instruction)
+                    item.subject = revised["subject"]
+                    item.body = revised["body"]
             if subject is not None:
                 item.subject = subject.strip()
             if body is not None:
@@ -616,8 +773,11 @@ class ApplicationOrchestrator:
             if not job:
                 return None
             draft = self.cold_drafter.draft(job, recipient_name=item.recipient_name)
+            cover_letter_text = self.cold_drafter.draft_cover_letter(job, recipient_name=item.recipient_name)
             item.subject = draft["subject"]
             item.body = draft["body"]
+            item.cover_letter_text = cover_letter_text
+            item.cover_letter_path = self.cold_drafter.render_cover_letter_pdf(job, cover_letter_text)
             item.status = OutreachStatus.AWAITING_APPROVAL
             item.updated_at = datetime.now(timezone.utc)
             session.add(item)

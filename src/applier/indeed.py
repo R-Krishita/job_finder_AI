@@ -3,8 +3,11 @@ from typing import Dict, Any, Optional
 from src.applier.browser import BrowserManager
 from src.applier.form_helper import (
     fill_visible_form_fields,
-    extract_unresolved_questions,
+    collect_unresolved_questions,
+    extract_form_errors,
+    merge_step_qa,
     detect_human_gate,
+    form_step_signature,
 )
 from src.ai.screening_qa import ScreeningQAGenerator
 from src.models.profile import CandidateProfile
@@ -94,7 +97,7 @@ class IndeedApplier:
                     tailored_resume_path,
                     user_answers=user_answers,
                 )
-                qa_log.update(step_qa)
+                merge_step_qa(qa_log, step_qa)
 
                 submit_btn = target_page.locator(
                     "button:has-text('Submit your application'):visible, button:has-text('Submit application'):visible"
@@ -118,10 +121,7 @@ class IndeedApplier:
                         "reason": "Indeed Apply submitted successfully.",
                     }
 
-                try:
-                    current_snapshot = target_page.locator("body").inner_text(timeout=1500)[:400]
-                except Exception:
-                    current_snapshot = ""
+                current_snapshot = form_step_signature(target_page)
 
                 continue_btn = target_page.locator(
                     "button:has-text('Continue'):visible, button:has-text('Review your application'):visible"
@@ -129,42 +129,44 @@ class IndeedApplier:
                 if continue_btn.count() and continue_btn.first.is_visible():
                     continue_btn.first.click()
                     self.browser_mgr.human_delay(1.5, 2.5)
-                    try:
-                        after_snapshot = target_page.locator("body").inner_text(timeout=1500)[:400]
-                    except Exception:
-                        after_snapshot = ""
+                    after_snapshot = form_step_signature(target_page)
                     stalled_count = stalled_count + 1 if (after_snapshot == current_snapshot or after_snapshot == prev_snapshot) else 0
                     prev_snapshot = after_snapshot
                     if stalled_count >= 1:
-                        unresolved = extract_unresolved_questions(target_page)
+                        unresolved = collect_unresolved_questions(target_page, qa_log)
                         if unresolved:
+                            form_errs = extract_form_errors(target_page)
+                            err_hint = f" ({'; '.join(form_errs)})" if form_errs else ""
                             screenshot = self.browser_mgr.capture_screenshot(target_page, f"indeed_questions_{job.external_job_id}")
                             return {
                                 "status": "NEEDS_ANSWERS",
                                 "screenshot": screenshot,
                                 "qa_log": qa_log,
                                 "questions": unresolved,
-                                "reason": f"{len(unresolved)} Indeed question(s) need your input on Telegram.",
+                                "reason": f"{len(unresolved)} Indeed question(s) need your input on Telegram{err_hint}.",
                             }
                     continue
 
                 break
 
-            unresolved = extract_unresolved_questions(target_page)
+            unresolved = collect_unresolved_questions(target_page, qa_log)
+            form_errs = extract_form_errors(target_page)
             screenshot = self.browser_mgr.capture_screenshot(target_page, f"indeed_incomplete_{job.external_job_id}")
             if unresolved:
+                err_hint = f" ({'; '.join(form_errs)})" if form_errs else ""
                 return {
                     "status": "NEEDS_ANSWERS",
                     "screenshot": screenshot,
                     "qa_log": qa_log,
                     "questions": unresolved,
-                    "reason": f"{len(unresolved)} Indeed question(s) need your input on Telegram.",
+                    "reason": f"{len(unresolved)} Indeed question(s) need your input on Telegram{err_hint}.",
                 }
+            err_detail = f" Details: {'; '.join(form_errs)}" if form_errs else ""
             return {
                 "status": "NEEDS_HUMAN",
                 "screenshot": screenshot,
                 "qa_log": qa_log,
-                "reason": "Paused before completion (verification or unrecognized step).",
+                "reason": f"Paused before completion (verification or unrecognized step).{err_detail}",
             }
         except Exception as e:
             logger.error(f"Error during Indeed apply: {e}")

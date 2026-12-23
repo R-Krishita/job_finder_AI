@@ -97,6 +97,7 @@ def fill_visible_form_fields(
     Returns a dict of {question: answer} filled.
     """
     qa_log: Dict[str, Any] = {}
+    fill_errors: Dict[str, str] = {}
 
     # 1. File upload (Resume PDF)
     if resume_pdf_path and Path(resume_pdf_path).is_file():
@@ -117,8 +118,9 @@ def fill_visible_form_fields(
     )
     for i in range(inputs.count()):
         el = inputs.nth(i)
+        question = f"Text field #{i + 1}"
         try:
-            question = _extract_label_text(container, el)
+            question = _extract_label_text(container, el) or question
             if not question or "search" in question.lower():
                 continue
 
@@ -128,7 +130,7 @@ def fill_visible_form_fields(
                 continue
 
             if override is not None:
-                answer = override
+                answer = str(override).strip()
             else:
                 direct = _resolve_direct_profile_answer(question, profile)
                 answer = direct if direct is not None else str(qa.answer_question(question))
@@ -139,14 +141,17 @@ def fill_visible_form_fields(
             qa_log[question] = answer
             BrowserManager.human_delay(0.3, 0.8)
         except Exception as e:
-            logger.debug(f"Could not fill text input {i}: {e}")
+            err_msg = str(e).splitlines()[0][:180]
+            logger.warning(f"Could not fill text input '{question}': {err_msg}")
+            fill_errors[question] = err_msg
 
     # 3. Native <select> dropdowns
     selects = container.locator("select:visible")
     for i in range(selects.count()):
         sel = selects.nth(i)
+        question = "Select option"
         try:
-            question = _extract_label_text(container, sel) or "Select option"
+            question = _extract_label_text(container, sel) or question
             override = _lookup_user_answer(question, user_answers)
             current_val = (sel.input_value() or "").strip()
             if current_val and "select" not in current_val.lower() and override is None:
@@ -160,19 +165,26 @@ def fill_visible_form_fields(
             ]
             if not options:
                 continue
-            chosen = override if override is not None else str(qa.answer_question(question, field_type="select", options=options))
-            matched_label = next((o for o in options if chosen.lower() in o.lower()), options[0])
+            chosen = str(override).strip() if override is not None else str(qa.answer_question(question, field_type="select", options=options))
+            matched_label = next((o for o in options if chosen.lower() in o.lower()), None)
+            if not matched_label:
+                if override is not None:
+                    raise ValueError(f"Answer '{chosen}' did not match options: {', '.join(options[:6])}")
+                matched_label = options[0]
             sel.scroll_into_view_if_needed()
             sel.select_option(label=matched_label)
             qa_log[question] = matched_label
             BrowserManager.human_delay(0.3, 0.8)
         except Exception as e:
-            logger.debug(f"Could not fill select {i}: {e}")
+            err_msg = str(e).splitlines()[0][:180]
+            logger.warning(f"Could not fill select '{question}': {err_msg}")
+            fill_errors[question] = err_msg
 
     # 4. Radio button groups (<fieldset>)
     fieldsets = container.locator("fieldset")
     for i in range(fieldsets.count()):
         fs = fieldsets.nth(i)
+        question = f"Radio group #{i + 1}"
         try:
             fs.scroll_into_view_if_needed()
             if not fs.is_visible():
@@ -191,15 +203,115 @@ def fill_visible_form_fields(
             options = [labels.nth(j).inner_text().strip() for j in range(labels.count()) if labels.nth(j).inner_text().strip()]
             if not options:
                 continue
-            chosen = override if override is not None else str(qa.answer_question(question, field_type="radio", options=options))
-            target_idx = next((j for j, opt in enumerate(options) if chosen.lower() in opt.lower()), 0)
+            chosen = str(override).strip() if override is not None else str(qa.answer_question(question, field_type="radio", options=options))
+            target_idx = next((j for j, opt in enumerate(options) if chosen.lower() in opt.lower()), None)
+            if target_idx is None:
+                if override is not None:
+                    raise ValueError(f"Answer '{chosen}' did not match options: {', '.join(options[:6])}")
+                target_idx = 0
             labels.nth(target_idx).click()
             qa_log[question] = options[target_idx]
             BrowserManager.human_delay(0.3, 0.8)
         except Exception as e:
-            logger.debug(f"Could not fill fieldset {i}: {e}")
+            err_msg = str(e).splitlines()[0][:180]
+            logger.warning(f"Could not fill fieldset '{question}': {err_msg}")
+            fill_errors[question] = err_msg
 
+    if fill_errors:
+        qa_log["__errors__"] = fill_errors
     return qa_log
+
+
+def _extract_field_error(el) -> str:
+    """Read portal validation message, ARIA invalid status, or HTML5 constraint error on a form control."""
+    try:
+        err = el.evaluate(
+            """e => {
+                const g = e.closest('.fb-dash-form-element, .jobs-easy-apply-form-element, fieldset, [class*="form-element"], div');
+                const sel = [
+                    '.artdeco-inline-feedback--error',
+                    '.artdeco-inline-feedback__message',
+                    '.fb-dash-form-element__error-message',
+                    '[data-test-form-element-error]',
+                    '.invalid-feedback',
+                    '.error-message',
+                    '.icl-Alert--error',
+                    '[role="alert"]'
+                ].join(', ');
+                const errNode = g ? g.querySelector(sel) : null;
+                if (errNode && errNode.innerText && errNode.innerText.trim()) {
+                    return errNode.innerText.trim();
+                }
+                if (typeof e.validationMessage === 'string' && e.validationMessage.trim()) {
+                    return e.validationMessage.trim();
+                }
+                if (e.getAttribute && e.getAttribute('aria-invalid') === 'true') {
+                    return 'Invalid input value';
+                }
+                return '';
+            }"""
+        )
+        return re.sub(r"\s+", " ", (err or "")).strip()[:220]
+    except Exception:
+        return ""
+
+
+def extract_form_errors(container) -> List[str]:
+    """Collect visible error alerts/banners inside the current form container."""
+    try:
+        raw = container.evaluate(
+            """root => {
+                const sel = [
+                    '.artdeco-inline-feedback--error',
+                    '.artdeco-inline-feedback__message',
+                    '.fb-dash-form-element__error-message',
+                    '[data-test-form-element-error]',
+                    '.icl-Alert--error',
+                    '.ia-ErrorBanner',
+                    '[role="alert"]'
+                ].join(', ');
+                const out = [];
+                for (const node of root.querySelectorAll(sel)) {
+                    const txt = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (txt && !out.includes(txt)) out.push(txt.slice(0, 220));
+                }
+                return out.slice(0, 5);
+            }"""
+        )
+        return [str(x).strip() for x in (raw or []) if str(x).strip()]
+    except Exception:
+        return []
+
+
+def merge_step_qa(qa_log: Dict[str, Any], step_qa: Dict[str, Any]) -> None:
+    """Merge step-level filled Q&A pairs and preserve accumulated __errors__ across steps."""
+    if not step_qa:
+        return
+    step_copy = dict(step_qa)
+    step_errors = step_copy.pop("__errors__", None)
+    if isinstance(step_errors, dict) and step_errors:
+        qa_log.setdefault("__errors__", {}).update(step_errors)
+    qa_log.update(step_copy)
+
+
+def collect_unresolved_questions(container, qa_log: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Combine DOM unresolved/errored fields with runtime fill errors recorded during Q&A."""
+    questions = extract_unresolved_questions(container)
+    fill_errors = qa_log.get("__errors__") if isinstance(qa_log.get("__errors__"), dict) else {}
+    by_label = {q["label"].strip().lower(): q for q in questions}
+    for q_label, err_msg in fill_errors.items():
+        key = q_label.strip().lower()
+        if key in by_label:
+            if not by_label[key].get("error"):
+                by_label[key]["error"] = err_msg
+        else:
+            questions.append({
+                "label": q_label,
+                "type": "text",
+                "options": [],
+                "error": err_msg,
+            })
+    return questions
 
 
 def extract_unresolved_questions(container) -> List[Dict[str, Any]]:
@@ -234,15 +346,9 @@ def extract_unresolved_questions(container) -> List[Dict[str, Any]]:
         el = inputs.nth(i)
         try:
             val = (el.input_value() or "").strip()
-            has_err = el.evaluate(
-                """e => {
-                    const g = e.closest('.fb-dash-form-element, .jobs-easy-apply-form-element, div');
-                    const err = g ? g.querySelector('.artdeco-inline-feedback--error, [role="alert"]') : null;
-                    return err ? err.innerText : (e.getAttribute('aria-invalid') === 'true' ? 'Invalid input' : '');
-                }"""
-            )
+            has_err = _extract_field_error(el)
             if not val or has_err:
-                _add_q(_extract_label_text(container, el), "text", error=has_err or "")
+                _add_q(_extract_label_text(container, el), "text", error=has_err)
         except Exception:
             pass
 
@@ -252,14 +358,15 @@ def extract_unresolved_questions(container) -> List[Dict[str, Any]]:
         sel = selects.nth(i)
         try:
             val = (sel.input_value() or "").strip()
-            if not val or "select" in val.lower():
+            has_err = _extract_field_error(sel)
+            if not val or "select" in val.lower() or has_err:
                 opt_els = sel.locator("option")
                 opts = [
                     opt_els.nth(j).inner_text().strip()
                     for j in range(opt_els.count())
                     if opt_els.nth(j).inner_text().strip() and "select" not in opt_els.nth(j).inner_text().lower()
                 ]
-                _add_q(_extract_label_text(container, sel), "select", options=opts)
+                _add_q(_extract_label_text(container, sel), "select", options=opts, error=has_err)
         except Exception:
             pass
 
@@ -270,16 +377,52 @@ def extract_unresolved_questions(container) -> List[Dict[str, Any]]:
         try:
             if not fs.is_visible():
                 continue
-            if fs.locator("input[type='radio']:checked").count() == 0:
+            has_err = _extract_field_error(fs)
+            if fs.locator("input[type='radio']:checked").count() == 0 or has_err:
                 legend = fs.locator("legend")
                 lbl = legend.first.inner_text().strip() if legend.count() else ""
                 labels = fs.locator("label:visible")
                 opts = [labels.nth(j).inner_text().strip() for j in range(labels.count()) if labels.nth(j).inner_text().strip()]
-                _add_q(lbl, "radio", options=opts, error="Required selection")
+                _add_q(lbl, "radio", options=opts, error=has_err or "Required selection")
         except Exception:
             pass
 
     return questions
+
+
+def form_step_signature(container) -> str:
+    """Build a reliable signature of the active form step (fields, headings, buttons) ignoring fixed page navbars."""
+    try:
+        return str(
+            container.evaluate(
+                """root => {
+                    const target = (root && root.nodeType) ? root : document.body;
+                    if (!target) return '';
+                    const vis = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    const fields = Array.from(target.querySelectorAll('input, select, textarea'))
+                        .filter(vis)
+                        .map(el => `${el.tagName}:${el.type || ''}:${el.id || ''}:${el.name || ''}`)
+                        .slice(0, 20);
+                    const headings = Array.from(target.querySelectorAll('h2, h3, legend, label'))
+                        .filter(vis)
+                        .map(el => (el.innerText || '').trim().slice(0, 50))
+                        .filter(Boolean)
+                        .slice(0, 15);
+                    const btns = Array.from(target.querySelectorAll('button'))
+                        .filter(vis)
+                        .map(b => (b.innerText || '').trim())
+                        .filter(t => /next|review|continue|submit|apply|back/i.test(t))
+                        .slice(0, 6);
+                    return JSON.stringify([fields, headings, btns]);
+                }"""
+            )
+            or ""
+        )
+    except Exception:
+        try:
+            return (container.inner_text(timeout=1500) or "")[-400:]
+        except Exception:
+            return ""
 
 
 def detect_human_gate(page) -> Optional[str]:

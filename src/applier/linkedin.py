@@ -3,8 +3,11 @@ from typing import Dict, Any, Optional
 from src.applier.browser import BrowserManager
 from src.applier.form_helper import (
     fill_visible_form_fields,
-    extract_unresolved_questions,
+    collect_unresolved_questions,
+    extract_form_errors,
+    merge_step_qa,
     detect_human_gate,
+    form_step_signature,
 )
 from src.ai.screening_qa import ScreeningQAGenerator
 from src.models.profile import CandidateProfile
@@ -83,7 +86,7 @@ class LinkedInApplier:
                     tailored_resume_path,
                     user_answers=user_answers,
                 )
-                qa_log.update(step_qa)
+                merge_step_qa(qa_log, step_qa)
 
                 submit_btn = container.locator("button:has-text('Submit application'):visible")
                 if submit_btn.count() and submit_btn.first.is_visible():
@@ -106,10 +109,7 @@ class LinkedInApplier:
                     }
 
                 # Check if clicking Next/Review actually advances the form or gets blocked by validation
-                try:
-                    current_snapshot = container.inner_text(timeout=1500)[:400]
-                except Exception:
-                    current_snapshot = ""
+                current_snapshot = form_step_signature(container)
 
                 next_btn = container.locator(
                     "button:has-text('Next'):visible, button:has-text('Review'):visible, "
@@ -117,11 +117,8 @@ class LinkedInApplier:
                 )
                 if next_btn.count() and next_btn.first.is_visible():
                     next_btn.first.click()
-                    self.browser_mgr.human_delay(1.2, 2.0)
-                    try:
-                        after_snapshot = container.inner_text(timeout=1500)[:400]
-                    except Exception:
-                        after_snapshot = ""
+                    self.browser_mgr.human_delay(1.5, 2.3)
+                    after_snapshot = form_step_signature(container)
                     if after_snapshot == current_snapshot and current_snapshot == prev_snapshot:
                         stalled_count += 1
                     elif after_snapshot == current_snapshot:
@@ -132,35 +129,40 @@ class LinkedInApplier:
 
                     if stalled_count >= 1:
                         # Form blocked on this step -> extract unresolved/error questions to ask user on Telegram
-                        unresolved = extract_unresolved_questions(container)
+                        unresolved = collect_unresolved_questions(container, qa_log)
                         if unresolved:
+                            form_errs = extract_form_errors(container)
+                            err_hint = f" ({'; '.join(form_errs)})" if form_errs else ""
                             screenshot = self.browser_mgr.capture_screenshot(page, f"linkedin_questions_{job.external_job_id}")
                             return {
                                 "status": "NEEDS_ANSWERS",
                                 "screenshot": screenshot,
                                 "qa_log": qa_log,
                                 "questions": unresolved,
-                                "reason": f"{len(unresolved)} question(s) need your input on Telegram.",
+                                "reason": f"{len(unresolved)} question(s) need your input on Telegram{err_hint}.",
                             }
                     continue
 
                 break
 
-            unresolved = extract_unresolved_questions(container)
+            unresolved = collect_unresolved_questions(container, qa_log)
+            form_errs = extract_form_errors(container)
             screenshot = self.browser_mgr.capture_screenshot(page, f"linkedin_incomplete_{job.external_job_id}")
             if unresolved:
+                err_hint = f" ({'; '.join(form_errs)})" if form_errs else ""
                 return {
                     "status": "NEEDS_ANSWERS",
                     "screenshot": screenshot,
                     "qa_log": qa_log,
                     "questions": unresolved,
-                    "reason": f"{len(unresolved)} question(s) need your input on Telegram.",
+                    "reason": f"{len(unresolved)} question(s) need your input on Telegram{err_hint}.",
                 }
+            err_detail = f": {'; '.join(form_errs)}" if form_errs else "."
             return {
                 "status": "NEEDS_HUMAN",
                 "screenshot": screenshot,
                 "qa_log": qa_log,
-                "reason": "Could not reach Submit button automatically.",
+                "reason": f"Could not reach Submit button automatically{err_detail}",
             }
         except Exception as e:
             logger.error(f"Error during LinkedIn apply: {e}")
