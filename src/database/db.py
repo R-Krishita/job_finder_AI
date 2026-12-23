@@ -20,6 +20,8 @@ def _ensure_sqlite_columns() -> None:
         ("interview", "prep_reminder_sent", "BOOLEAN DEFAULT 0"),
         ("application", "last_reminded_at", "DATETIME"),
         ("coldoutreach", "last_reminded_at", "DATETIME"),
+        ("coldoutreach", "cover_letter_text", "TEXT"),
+        ("coldoutreach", "cover_letter_path", "TEXT"),
     ]
     with engine.begin() as conn:
         for table, col, col_type in migrations:
@@ -78,9 +80,12 @@ def get_application_by_job_id(session: Session, job_id: int) -> Optional[Applica
 
 
 def get_pending_applications(session: Session, limit: int = 20) -> List[Application]:
-    statement = select(Application).where(
-        Application.status.in_([ApplicationStatus.QUEUED, ApplicationStatus.AWAITING_APPROVAL])
-    ).limit(limit)
+    statement = (
+        select(Application)
+        .where(Application.status.in_([ApplicationStatus.QUEUED, ApplicationStatus.AWAITING_APPROVAL]))
+        .order_by(Application.fit_score.desc(), Application.id.asc())
+        .limit(limit)
+    )
     return list(session.exec(statement).all())
 
 

@@ -34,3 +34,27 @@ class Interview(SQLModel, table=True):
     prep_reminder_sent: bool = False
     status: InterviewStatus = Field(default=InterviewStatus.CONFIRMED)
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class ProcessedEmail(SQLModel, table=True):
+    """Deduplication log of already-classified inbox Message-IDs so status alerts never repeat."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    message_id: str = Field(index=True, unique=True)
+    category: str = Field(default="OTHER")
+    company: Optional[str] = None
+    subject: Optional[str] = None
+    processed_at: datetime = Field(default_factory=utc_now)
+
+
+class CustomReminder(SQLModel, table=True):
+    """Scheduled personal reminders (e.g. certifications, application deadlines) with .ics & Telegram alerts."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    title: str
+    due_at: datetime = Field(index=True)
+    notes: Optional[str] = None
+    job_url: Optional[str] = None
+    application_id: Optional[int] = Field(default=None, foreign_key="application.id", index=True)
+    calendar_event_id: Optional[str] = None
+    sent: bool = Field(default=False, index=True)
+    sent_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utc_now)

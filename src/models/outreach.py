@@ -25,6 +25,8 @@ class ColdOutreach(SQLModel, table=True):
     subject: str
     body: str
     attachment_path: Optional[str] = None
+    cover_letter_text: Optional[str] = None
+    cover_letter_path: Optional[str] = None
     status: OutreachStatus = Field(default=OutreachStatus.AWAITING_APPROVAL, index=True)
     sent_at: Optional[datetime] = None
     last_reminded_at: Optional[datetime] = None

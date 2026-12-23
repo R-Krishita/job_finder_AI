@@ -28,11 +28,13 @@ class Settings(BaseSettings):
     MIN_FIT_SCORE_THRESHOLD: int = 75
     APPLICATION_MODE: str = "semi_autonomous"  # 'semi_autonomous' | 'autonomous'
 
-    # Telegram Notifications (Jobs / Interviews vs Cold Outreach)
+    # Telegram Notifications (Jobs / Interviews vs Cold Outreach vs Manual/Naukri Status Updates)
     TELEGRAM_BOT_TOKEN: str = Field(default="")
     TELEGRAM_CHAT_ID: str = Field(default="")
     OUTREACH_TELEGRAM_BOT_TOKEN: str = Field(default="")
     OUTREACH_TELEGRAM_CHAT_ID: str = Field(default="")
+    STATUS_TELEGRAM_BOT_TOKEN: str = Field(default="")
+    STATUS_TELEGRAM_CHAT_ID: str = Field(default="")
 
     # Email Monitoring (Gmail IMAP using SMTP App Password)
     IMAP_HOST: str = "imap.gmail.com"
@@ -50,6 +52,7 @@ class Settings(BaseSettings):
     # Browser Automation
     HEADLESS_BROWSER: bool = True
     NAUKRI_DIRECT_HANDOFF: bool = True
+    NAUKRI_STATUS_SYNC_ENABLED: bool = True
     USER_DATA_DIR: str = "./browser_sessions/chrome_profile"
 
     # Optional Platform Credentials (used only if persistent session expires; local .env only)
