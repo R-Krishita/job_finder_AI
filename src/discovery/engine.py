@@ -7,6 +7,7 @@ from src.models.job import Job
 from src.database.db import engine, upsert_job
 from src.discovery.naukri import NaukriScraper
 from src.discovery.multi_platform import MultiPlatformScraper
+from src.discovery.jd_enrichment import exceeds_max_experience
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +43,13 @@ class JobDiscoveryEngine:
         return True
 
     def _is_disallowed_job(self, job: Job) -> bool:
-        """Filter out blacklisted companies, non-full-time listings, and teaching/faculty roles."""
+        """Filter out blacklisted companies, non-full-time listings, >max YoE, and teaching/faculty roles."""
         if self._is_blacklisted(job.company) or not self._matches_employment_type(job):
             return True
         if self.profile.job_preferences.find_excluded_role_reason(job.title, job.company):
+            return True
+        max_exp = self.profile.job_preferences.max_experience_years
+        if exceeds_max_experience(job, max_exp):
             return True
         return False
 

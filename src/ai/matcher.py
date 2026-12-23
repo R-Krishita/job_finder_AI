@@ -5,6 +5,7 @@ from typing import List
 from pydantic import BaseModel, Field
 from config.settings import settings
 from src.ai.llm_client import complete_llm, has_any_llm_key
+from src.discovery.jd_enrichment import exceeds_max_experience
 from src.models.job import Job
 from src.models.profile import CandidateProfile
 
@@ -40,7 +41,10 @@ class JobFitEvaluator:
     def _disqualification_reason(self, job: Job) -> str | None:
         if self._is_non_fulltime_when_disallowed(job):
             return "Non-full-time / internship listing (full-time roles only requested)"
-        return self.profile.job_preferences.find_excluded_role_reason(job.title, job.company)
+        role_reason = self.profile.job_preferences.find_excluded_role_reason(job.title, job.company)
+        if role_reason:
+            return role_reason
+        return exceeds_max_experience(job, self.profile.job_preferences.max_experience_years)
 
     def _location_priority_bonus(self, job: Job) -> tuple[int, str | None]:
         """Score location by priority (Ahmedabad > Mumbai > Remote/other flexible match)."""
@@ -152,6 +156,9 @@ class JobFitEvaluator:
                 "Instead, read the title and full description to judge if the actual work aligns with "
                 "the candidate's role_intent and skills. "
                 "Strictly enforce employment_types (e.g., reject internships/part-time if Full-time only). "
+                "STRICTLY REJECT (verdict='DISCARD', fit_score <= 20) any role requiring more than "
+                "max_experience_years (e.g., 4+ YoE, 5+ YoE, 7+ YoE, Senior/Staff/Principal/Lead/Director roles) "
+                "because the candidate is a fresher and can only apply up to max_experience_years. "
                 "STRICTLY REJECT (verdict='DISCARD', fit_score <= 20) any faculty, teaching, lecturer, "
                 "professor, mentor, tutor, trainer, coaching, school/academic instruction, IT infrastructure, "
                 "system administrator, sysadmin, IT support/helpdesk, or video/content creator/editor roles—the "
@@ -165,6 +172,7 @@ class JobFitEvaluator:
             candidate_summary = {
                 "skills": self.profile.skills,
                 "experience_years": self.profile.screening_answers.get("total_experience_years", 0.5),
+                "max_experience_years": self.profile.job_preferences.max_experience_years,
                 "role_intent": self.profile.job_preferences.role_intent,
                 "example_titles_flexible": self.profile.job_preferences.target_titles,
                 "priority_locations_flexible": self.profile.job_preferences.preferred_locations,

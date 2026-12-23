@@ -5,6 +5,7 @@ from typing import List, Optional
 from urllib.parse import quote_plus
 from src.models.job import Job
 from src.discovery.base import BaseJobScraper
+from src.discovery.jd_enrichment import extract_experience_required
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ class MultiPlatformScraper(BaseJobScraper):
                     location=loc_text,
                     work_mode=work_mode,
                     salary_raw=salary_raw,
-                    experience_required=_clean_str(row.get("experience_range")) or None,
+                    experience_required=_clean_str(row.get("experience_range")) or extract_experience_required(desc, title_val),
                     job_url=job_url or direct_url,
                     is_easy_apply=is_easy,
                     description=desc,

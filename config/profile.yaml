@@ -83,7 +83,7 @@ job_preferences:
     - "Onsite"   # WFO
     - "Remote"   # WFH
   min_experience_years: 0.0
-  max_experience_years: 2.0
+  max_experience_years: 3.0   # Fresher max cap: reject jobs requiring >3 YoE
   current_ctc_lpa: 0.0        # Fresher (unpaid ISRO internship, June–Dec 2026)
   expected_min_ctc_lpa: 5     # Minimum expected CTC in LPA
   currency: "INR"

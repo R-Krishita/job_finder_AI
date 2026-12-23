@@ -5,6 +5,7 @@ import httpx
 from bs4 import BeautifulSoup
 from src.models.job import Job
 from src.discovery.base import BaseJobScraper
+from src.discovery.jd_enrichment import extract_experience_required
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ class NaukriScraper(BaseJobScraper):
                                     location=loc_txt,
                                     work_mode=wmode,
                                     salary_raw=sal_txt,
-                                    experience_required=exp_txt,
+                                    experience_required=exp_txt or extract_experience_required(desc, title),
                                     job_url=job_url,
                                     is_easy_apply=True,
                                     description=desc,
@@ -187,7 +188,11 @@ class NaukriScraper(BaseJobScraper):
                                 salary_raw=item.get("placeholders", [{}])[0].get("label", None)
                                 if item.get("placeholders")
                                 else None,
-                                experience_required=f"{item.get('experience', {}).get('minYears', 0)}-{item.get('experience', {}).get('maxYears', 0)} years",
+                                experience_required=(
+                                    f"{item.get('experience', {}).get('minYears', 0)}-{item.get('experience', {}).get('maxYears', 0)} years"
+                                    if item.get("experience")
+                                    else extract_experience_required(desc, title)
+                                ),
                                 job_url=f"https://www.naukri.com{item.get('jdURL', '')}"
                                 if item.get("jdURL")
                                 else f"https://www.naukri.com/job-listings-{job_id}",
