@@ -74,6 +74,21 @@ class EmailIntentParser:
         "mailer@naukri",
     )
 
+    NON_STATUS_PORTAL_PHRASES = (
+        "join our candidate portal",
+        "invite you to join our candidate portal",
+        "set up your candidate portal",
+        "activate your candidate portal",
+        "activate your candidate account",
+        "create your candidate profile",
+        "set up your password",
+        "reset your password",
+        "verify your email address",
+        "confirm your email address",
+        "one-time verification code",
+        "one-time passcode",
+    )
+
     MARKETING_PHRASES = (
         "salary & interview insights",
         "salary and interview insights",
@@ -205,6 +220,11 @@ class EmailIntentParser:
         body_low = (body or "")[:2500].lower()
         combined = f"{subj_low}\n{body_low}"
 
+        if any(p in combined for p in cls.NON_STATUS_PORTAL_PHRASES):
+            # Ignore ATS account/portal onboarding, password reset, and email-verification invites
+            if not any(p in body_low for p in cls.REJECTION_PHRASES + cls.PROCEEDING_PHRASES + cls.ASSESSMENT_PHRASES + cls.STRICT_INTERVIEW_PHRASES):
+                return True
+
         if any(p in combined for p in cls.MARKETING_PHRASES):
             return True
 
@@ -329,10 +349,10 @@ class EmailIntentParser:
                 "- ASSESSMENT: Online coding challenge, HackerRank/Codility/Mettl/HireVue/assignment invitation.\n"
                 "- PROCEEDING_FORWARD: Email body states the candidate passed initial screening, is shortlisted, or is moving forward to the next step "
                 "(recruiter will follow up), WITHOUT a concrete interview slot or scheduling link yet.\n"
-                "- IN_REVIEW: Email body confirms application was received or is currently under review / thank you for applying / thanks for your interest "
-                "(including automated Workday/Greenhouse/company acknowledgements).\n"
+                "- IN_REVIEW: Email body explicitly confirms an already-submitted application was received or is currently under review / thank you for applying "
+                "(NOT generic candidate-portal account setup invites).\n"
                 "- REJECTION: Email body states unfortunately, not moving forward, position filled, pursuing other candidates, or no longer under consideration.\n"
-                "- OTHER: Job alerts, career newsletters (AmbitionBox, Naukri tips, salary insights), exam promos (IELTS/TOEFL), placement drive digests, "
+                "- OTHER: ATS candidate-portal account setup/onboarding invites (e.g. 'invite you to join our candidate portal', 'set up your candidate portal', 'activate your account', 'verify your email'), job alerts, career newsletters (AmbitionBox, Naukri tips, salary insights), exam promos (IELTS/TOEFL), placement drive digests, "
                 "paid/free virtual internship or training ads, or unrelated emails.\n"
                 "NEVER label newsletters, job alerts, virtual-internship promos, or automated 'thanks for your interest' emails as INTERVIEW_INVITATION. "
                 "Return strictly JSON."
@@ -373,6 +393,9 @@ Schema:
                 raise ValueError(f"Unexpected LLM JSON structure: {type(data).__name__}")
 
             data["category"] = self._normalize_category(data.get("category", "OTHER"))
+            raw_role = str(data.get("role") or "").strip()
+            if raw_role.lower() in ("role", "role title", "null", "none", "n/a", "na", "unknown", "unspecified", "-"):
+                data["role"] = None
             if not data.get("interview_stage"):
                 data["interview_stage"] = "Technical Round"
             data.setdefault("action_required", "Reviewed email update.")

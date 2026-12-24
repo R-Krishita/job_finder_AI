@@ -27,6 +27,7 @@ from src.applier.browser import BrowserManager
 from src.applier.linkedin import LinkedInApplier
 from src.applier.naukri import NaukriApplier
 from src.applier.indeed import IndeedApplier
+from src.applier.glassdoor import GlassdoorApplier
 from src.communications.calendar_sync import CalendarSync
 from src.communications.email_sender import EmailSender
 from src.notifications.notifier import NotificationDispatcher
@@ -48,6 +49,7 @@ class ApplicationOrchestrator:
             "linkedin": LinkedInApplier(self.browser_mgr, profile),
             "naukri": NaukriApplier(self.browser_mgr, profile),
             "indeed": IndeedApplier(self.browser_mgr, profile),
+            "glassdoor": GlassdoorApplier(self.browser_mgr, profile),
         }
 
     def get_applications_submitted_today(self, session: Session) -> int:
@@ -399,11 +401,11 @@ class ApplicationOrchestrator:
 
     @staticmethod
     def _needs_browser_for_apply(job: Job) -> bool:
-        """Return False for Naukri (when NAUKRI_DIRECT_HANDOFF=True) and aggregator portals without Playwright forms."""
+        """Return True for Playwright-automated portals (LinkedIn, Indeed, Glassdoor, and Naukri unless direct handoff is enabled)."""
         p = (job.platform or "").lower()
         if p == "naukri" and settings.NAUKRI_DIRECT_HANDOFF:
             return False
-        if p in ("google", "glassdoor"):
+        if p == "google":
             return False
         return True
 

@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
     # Browser Automation
     HEADLESS_BROWSER: bool = True
-    NAUKRI_DIRECT_HANDOFF: bool = True
+    NAUKRI_DIRECT_HANDOFF: bool = False
     NAUKRI_STATUS_SYNC_ENABLED: bool = True
     USER_DATA_DIR: str = "./browser_sessions/chrome_profile"
 

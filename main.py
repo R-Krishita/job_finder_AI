@@ -621,14 +621,20 @@ def _run_telegram_service(
             remaining, by_plat = _queued_breakdown()
         buttons = []
         portal_row = []
-        for p_key, p_lbl in (("indeed", "Indeed"), ("linkedin", "LinkedIn")):
+        for p_key, p_lbl in (
+            ("indeed", "Indeed"),
+            ("linkedin", "LinkedIn"),
+            ("naukri", "Naukri"),
+            ("glassdoor", "Glassdoor"),
+        ):
             p_cnt = by_plat.get(p_key, 0)
             if p_cnt > 0:
                 portal_row.append(
                     InlineKeyboardButton(f"▶️ {p_lbl} ({p_cnt})", callback_data=f"next_batch:{p_key}:{count}")
                 )
         if portal_row:
-            buttons.append(portal_row)
+            for i in range(0, len(portal_row), 2):
+                buttons.append(portal_row[i : i + 2])
         if remaining > 0:
             next_n = min(count, remaining)
             buttons.append([InlineKeyboardButton(f"▶️ Process Next Automated Batch ({next_n})", callback_data=f"next_batch:auto:{count}")])
@@ -640,7 +646,7 @@ def _run_telegram_service(
             return
         active_plats = platforms if platforms is not None else default_platforms
         queued_now = await asyncio.to_thread(_queued_count, active_plats)
-        plat_note = f" on {', '.join(p.upper() for p in active_plats)}" if active_plats else " (Indeed & LinkedIn)"
+        plat_note = f" on {', '.join(p.upper() for p in active_plats)}" if active_plats else " (LinkedIn, Indeed, Naukri & Glassdoor)"
         if queued_now <= 0:
             await reply_fn(f"✅ No queued jobs left{plat_note}! Send /tracker to check all portals or /hunt for new jobs.")
             return

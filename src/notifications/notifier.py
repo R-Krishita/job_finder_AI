@@ -252,15 +252,20 @@ class NotificationDispatcher:
         header = header_map.get(category)
         if not header:
             return
+        role_clean = (role or "").strip()
+        role_line = (
+            f"\n💼 <b>Role:</b> {_e(role_clean)}"
+            if role_clean and role_clean.lower() not in ("role", "role title", "n/a", "null", "unknown")
+            else ""
+        )
         link_line = f"\n🔗 <b>Link:</b> {_e(link)}" if link else ""
         msg = (
             f"{header}\n\n"
-            f"🏢 <b>Company:</b> {_e(company or 'Company')}\n"
-            f"💼 <b>Role:</b> {_e(role or 'Role')}\n"
+            f"🏢 <b>Company:</b> {_e(company or 'Company')}{role_line}\n"
             f"✉️ <b>Subject:</b> {_e(subject)}\n"
             f"📝 <b>Details:</b> {_e(summary)}{link_line}"
         )
-        console.print(f"[cyan]{category}: {company} ({role or 'Role'}) — {summary}[/cyan]")
+        console.print(f"[cyan]{category}: {company} ({role_clean or 'General'}) — {summary}[/cyan]")
         self.send_telegram_message(msg, channel="jobs")
 
     def notify_custom_reminder(
