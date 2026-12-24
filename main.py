@@ -1,3 +1,4 @@
+import math
 from typing import Optional, List
 import typer
 from rich.console import Console
@@ -86,18 +87,66 @@ def _evaluate_unprocessed_jobs(profile: CandidateProfile) -> tuple[int, int]:
     return queued, discarded
 
 
+def _get_queue_counts(platforms: Optional[List[str]] = None) -> tuple[int, int, dict[str, int]]:
+    """Return (matching_auto_or_filtered_count, total_queued_count, by_platform_counts)."""
+    with Session(engine) as s:
+        rows = s.exec(
+            select(Application, Job).join(Job).where(Application.status == ApplicationStatus.QUEUED)
+        ).all()
+        by_plat: dict[str, int] = {}
+        auto_total = 0
+        for _, j in rows:
+            p = (j.platform or "other").lower()
+            by_plat[p] = by_plat.get(p, 0) + 1
+            if ApplicationOrchestrator._needs_browser_for_apply(j):
+                auto_total += 1
+        if platforms:
+            target = sum(by_plat.get(p.lower(), 0) for p in platforms)
+        else:
+            target = auto_total
+        return target, len(rows), by_plat
+
+
+def _format_hunt_summary_text(res: dict) -> str:
+    """Build a crisp hunt summary showing batches created, done, remaining, and portal queues."""
+    bs = res.get("batch_summary") or {}
+    batch_sz = bs.get("batch_size", 5)
+    hunt_new_b = bs.get("hunt_new_batches", 0)
+    tot_b = bs.get("total_batches", 0)
+    done_b = bs.get("batches_done", 0)
+    rem_b = bs.get("batches_remaining", 0)
+    rem_jobs = bs.get("remaining_scope_jobs", 0)
+    by_plat = bs.get("by_plat") or {}
+    plat_parts = [
+        f"{k.upper()}: {v} ({math.ceil(v / batch_sz)}b)"
+        for k, v in sorted(by_plat.items())
+    ]
+    plat_line = ", ".join(plat_parts) if plat_parts else "0"
+    ap = res.get("apply") or {}
+    return (
+        f"🎯 HUNT COMPLETE!\n"
+        f"• Discovered: {res.get('discovered', 0)} new | Newly Queued: {res.get('queued', 0)} ({hunt_new_b} new batch(es) @ {batch_sz}/batch)\n"
+        f"• Active Automated Batches: {tot_b} total | {done_b} done | {rem_b} remaining ({rem_jobs} job(s) left)\n"
+        f"• This Batch Result: {ap.get('submitted', 0)} submitted, {ap.get('awaiting_approval', 0)} awaiting review, {ap.get('failed', 0)} failed\n"
+        f"• Remaining Queue by Portal: {plat_line}"
+    )
+
+
 def _run_hunt_pipeline(
     profile: CandidateProfile,
     limit: int = 50,
     batch: int = 5,
     auto: bool = False,
     platforms: Optional[List[str]] = None,
+    notify_telegram: bool = True,
 ) -> dict:
     """Run one complete discover -> evaluate -> apply -> outreach cycle."""
     disc_summary = {"saved_to_db": 0, "filtered_out": 0}
     queued, discarded = 0, 0
     apply_res: dict = {}
     outreach_res: dict = {}
+
+    pre_scope, pre_all, _ = _get_queue_counts(platforms)
 
     console.print("[bold blue][1/4] Discovering jobs across Naukri, LinkedIn, Indeed, Google Jobs & Glassdoor...[/bold blue]")
     try:
@@ -114,6 +163,10 @@ def _run_hunt_pipeline(
         console.print(f"[green]  -> Queued {queued} matching job(s), skipped {discarded}.[/green]")
     except Exception as e:
         console.print(f"[yellow]  -> Evaluation note (continuing): {e}[/yellow]")
+
+    post_eval_scope, post_eval_all, post_by_plat = _get_queue_counts(platforms)
+    batch_sz = max(1, batch)
+    ApplicationOrchestrator.reset_batch_counter()
 
     orchestrator = ApplicationOrchestrator(profile)
     console.print("[bold blue][3/4] Running auto-applier on queued roles...[/bold blue]")
@@ -135,14 +188,39 @@ def _run_hunt_pipeline(
     except Exception as e:
         console.print(f"[yellow]  -> Outreach note (continuing): {e}[/yellow]")
 
-    return {
+    rem_scope, _, rem_by_plat = _get_queue_counts(platforms)
+    b_info = apply_res.get("batch_info") or {}
+    batches_done = b_info.get("batches_done", 0)
+    batches_remaining = math.ceil(rem_scope / batch_sz) if rem_scope > 0 else 0
+    total_batches = batches_done + batches_remaining if (batches_done or batches_remaining) else math.ceil(post_eval_scope / batch_sz)
+    new_scope_jobs = max(0, post_eval_scope - pre_scope)
+    hunt_new_batches = math.ceil(queued / batch_sz) if queued > 0 else 0
+
+    result = {
         "discovered": disc_summary.get("saved_to_db", 0),
         "filtered_out": disc_summary.get("filtered_out", 0),
         "queued": queued,
         "discarded": discarded,
         "apply": apply_res,
         "outreach": outreach_res,
+        "batch_summary": {
+            "batch_size": batch_sz,
+            "hunt_new_auto_jobs": new_scope_jobs,
+            "hunt_new_total_jobs": max(0, post_eval_all - pre_all),
+            "hunt_new_batches": hunt_new_batches,
+            "batches_done": batches_done,
+            "batches_remaining": batches_remaining,
+            "total_batches": total_batches,
+            "remaining_scope_jobs": rem_scope,
+            "by_plat": rem_by_plat,
+            "post_eval_by_plat": post_by_plat,
+        },
     }
+    summary_txt = _format_hunt_summary_text(result)
+    console.print(f"[bold cyan]{summary_txt}[/bold cyan]")
+    if notify_telegram:
+        NotificationDispatcher().send_telegram_message(summary_txt, channel="jobs")
+    return result
 
 
 @app.command()
@@ -566,7 +644,15 @@ def _run_telegram_service(
         if queued_now <= 0:
             await reply_fn(f"✅ No queued jobs left{plat_note}! Send /tracker to check all portals or /hunt for new jobs.")
             return
-        await reply_fn(f"⏳ Processing up to {min(count, queued_now)} queued job(s){plat_note} ({queued_now} matching in queue)...")
+        scope_key = ",".join(sorted(p.lower() for p in active_plats)) if active_plats else "auto"
+        prev_done = max(0, orchestrator._load_batch_state().get(scope_key, 0))
+        est_batches_rem = math.ceil(queued_now / max(1, count))
+        next_batch_num = prev_done + 1
+        est_total_batches = next_batch_num + max(0, math.ceil(max(0, queued_now - min(count, queued_now)) / max(1, count)))
+        await reply_fn(
+            f"⏳ Starting Batch {next_batch_num}/{est_total_batches}{plat_note} "
+            f"({min(count, queued_now)} of {queued_now} queued job(s))..."
+        )
         async with apply_lock:
             res = await asyncio.to_thread(
                 orchestrator.process_queue,
@@ -576,9 +662,18 @@ def _run_telegram_service(
                 platforms=active_plats,
             )
         auto_rem, by_plat = await asyncio.to_thread(_queued_breakdown)
-        plat_summary = ", ".join(f"{k.upper()}: {v}" for k, v in sorted(by_plat.items())) or "0"
+        b_info = res.get("batch_info") or {}
+        b_num = b_info.get("batch_number", next_batch_num)
+        b_tot = b_info.get("total_batches", est_total_batches)
+        b_done = b_info.get("batches_done", b_num)
+        b_rem = b_info.get("batches_remaining", 0)
+        q_rem = b_info.get("queue_remaining", auto_rem)
+        plat_summary = ", ".join(
+            f"{k.upper()}: {v} ({math.ceil(v / max(1, count))}b)" for k, v in sorted(by_plat.items())
+        ) or "0"
         msg = (
-            f"✅ Batch complete{plat_note}!\n"
+            f"✅ Batch {b_num}/{b_tot} complete{plat_note}!\n"
+            f"• Batches: {b_done} done | {b_rem} remaining ({q_rem} job(s) left in this queue)\n"
             f"• Processed: {res.get('processed', 0)} | Submitted: {res.get('submitted', 0)} | "
             f"Awaiting Approval: {res.get('awaiting_approval', 0)} | Failed: {res.get('failed', 0)}\n"
             f"• Cold Emails Drafted: {res.get('outreach_drafted', 0)} | Queue left ({plat_summary})"
@@ -770,12 +865,27 @@ def _run_telegram_service(
             await update.message.reply_text("⏳ A job hunt cycle is already running—I'll update you when it finishes.")
             return
         await update.message.reply_text("🔎 Running full cycle (discover → evaluate → apply → outreach)...")
-        runner = hunt_fn or (lambda: _run_hunt_pipeline(profile))
+        if hunt_fn:
+            import inspect
+
+            sig = inspect.signature(hunt_fn)
+            runner = (
+                (lambda: hunt_fn(notify_telegram=False))
+                if "notify_telegram" in sig.parameters
+                else hunt_fn
+            )
+        else:
+            runner = lambda: _run_hunt_pipeline(profile, batch=default_batch, auto=bool(auto_submit), platforms=default_platforms, notify_telegram=False)
         async with hunt_lock:
             res = await asyncio.to_thread(runner)
+        bs = res.get("batch_summary") or {}
+        auto_rem = bs.get("remaining_scope_jobs", 0)
+        by_plat = bs.get("by_plat")
+        if by_plat is None:
+            auto_rem, by_plat = await asyncio.to_thread(_queued_breakdown)
         await update.message.reply_text(
-            f"✅ Hunt finished: {res.get('discovered', 0)} new job(s), {res.get('queued', 0)} queued, "
-            f"apply={res.get('apply')}, outreach={res.get('outreach')}"
+            _format_hunt_summary_text(res),
+            reply_markup=_next_batch_markup(auto_rem, default_batch, by_plat),
         )
 
     async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1450,8 +1560,8 @@ def autopilot(
         f"[dim](Baseline: {start_snap['submitted']} submitted, {start_snap['queued']} queued, {start_snap['cold_sent']} cold emails sent)[/dim]"
     )
 
-    def _hunt():
-        return _run_hunt_pipeline(profile, limit=limit, batch=batch, auto=auto, platforms=platform)
+    def _hunt(notify_telegram: bool = True):
+        return _run_hunt_pipeline(profile, limit=limit, batch=batch, auto=auto, platforms=platform, notify_telegram=notify_telegram)
 
     try:
         if not no_hunt:

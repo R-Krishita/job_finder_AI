@@ -2,6 +2,8 @@ import re
 from datetime import datetime, timezone, date
 import json
 import logging
+import math
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 from sqlmodel import Session, select
 from config.settings import settings
@@ -247,7 +249,8 @@ class ApplicationOrchestrator:
         job: Job,
         outcome: Dict[str, Any],
         resume_pdf_path: str,
-        results: Dict[str, int],
+        results: Dict[str, Any],
+        batch_tag: Optional[str] = None,
     ) -> None:
         now = datetime.now(timezone.utc)
         status = outcome.get("status", "FAILED")
@@ -321,15 +324,17 @@ class ApplicationOrchestrator:
             app.status = ApplicationStatus.SUBMITTED
             app.submitted_at = now
             results["submitted"] += 1
-            self.notifier.notify_application_submitted(job, app, screenshot)
+            self.notifier.notify_application_submitted(job, app, screenshot, batch_tag=batch_tag)
         elif status == "READY_FOR_SUBMIT":
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
-            self.notifier.notify_review_required(job, app, screenshot, reason)
+            self.notifier.notify_review_required(job, app, screenshot, reason, batch_tag=batch_tag)
         elif status == "NEEDS_ANSWERS":
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
-            self.notifier.notify_questions_required(job, app, pending_questions, screenshot, reason=reason)
+            self.notifier.notify_questions_required(
+                job, app, pending_questions, screenshot, reason=reason, batch_tag=batch_tag
+            )
         elif status == "ALREADY_APPLIED":
             app.status = ApplicationStatus.SUBMITTED
             app.submitted_at = app.submitted_at or now
@@ -338,7 +343,7 @@ class ApplicationOrchestrator:
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
             self.notifier.notify_manual_action_required(
-                job, app, reason, screenshot, hr_phone=contacts.primary_phone
+                job, app, reason, screenshot, hr_phone=contacts.primary_phone, batch_tag=batch_tag
             )
         else:
             app.status = ApplicationStatus.FAILED
@@ -350,6 +355,7 @@ class ApplicationOrchestrator:
                 f"Attempt failed ({fail_reason}) — open link to apply manually.",
                 screenshot,
                 hr_phone=contacts.primary_phone,
+                batch_tag=batch_tag,
             )
 
         session.add(app)
@@ -402,6 +408,37 @@ class ApplicationOrchestrator:
                 logger.debug(f"Playwright JD enrichment skipped for handoff items: {e}")
 
         session.commit()
+
+    _BATCH_STATE_PATH = Path("storage/batch_state.json")
+
+    @classmethod
+    def _load_batch_state(cls) -> Dict[str, int]:
+        try:
+            if cls._BATCH_STATE_PATH.is_file():
+                data = json.loads(cls._BATCH_STATE_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return {str(k): int(v) for k, v in data.items() if isinstance(v, (int, float))}
+        except Exception:
+            pass
+        return {}
+
+    @classmethod
+    def _save_batch_state(cls, state: Dict[str, int]) -> None:
+        try:
+            cls._BATCH_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            cls._BATCH_STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        except Exception as e:
+            logger.debug(f"Could not persist batch state: {e}")
+
+    @classmethod
+    def reset_batch_counter(cls, scope_key: Optional[str] = None) -> None:
+        """Reset completed batch count (for all scopes after a hunt or one portal scope)."""
+        if scope_key is None:
+            cls._save_batch_state({})
+            return
+        state = cls._load_batch_state()
+        state[scope_key] = 0
+        cls._save_batch_state(state)
 
     def _direct_handoff_outcome(self, job: Job) -> Dict[str, Any]:
         return {
@@ -475,6 +512,22 @@ class ApplicationOrchestrator:
                 logger.info("No matching QUEUED applications found for selected portal(s).")
                 return results
 
+            scope_key = ",".join(sorted(target_platforms)) if target_platforms else "auto"
+            batch_size = max(1, max_batch)
+            total_eligible = len(eligible)
+            batch_item_count = len(selected)
+            rem_after = max(0, total_eligible - batch_item_count)
+            rem_batches = math.ceil(rem_after / batch_size) if rem_after > 0 else 0
+
+            batch_state = self._load_batch_state()
+            prev_done = max(0, batch_state.get(scope_key, 0))
+            current_batch = prev_done + 1
+            total_batches = current_batch + rem_batches
+            scope_note = f" ({', '.join(p.upper() for p in sorted(target_platforms))})" if target_platforms else ""
+
+            def _tag_for(item_idx: int) -> str:
+                return f"Batch {current_batch}/{total_batches}{scope_note} • Item {item_idx}/{batch_item_count}"
+
             prepared: List[tuple[Application, Job, str]] = []
             for app, job in selected:
                 pdf_path = self.resume_tailor.resolve_resume_pdf(job)
@@ -484,7 +537,7 @@ class ApplicationOrchestrator:
                 return results
 
             if dry_run:
-                for app, job, pdf_path in prepared:
+                for idx, (app, job, pdf_path) in enumerate(prepared, start=1):
                     results["processed"] += 1
                     app.tailored_resume_path = pdf_path
                     app.status = ApplicationStatus.AWAITING_APPROVAL
@@ -493,45 +546,67 @@ class ApplicationOrchestrator:
                     session.add(app)
                     session.commit()
                     results["awaiting_approval"] += 1
-                    self.notifier.notify_review_required(job, app, reason=app.notes)
+                    self.notifier.notify_review_required(job, app, reason=app.notes, batch_tag=_tag_for(idx))
                     if self._maybe_draft_outreach_for_job(session, job, resume_pdf_path=pdf_path):
                         results["outreach_drafted"] += 1
-                return results
+            else:
+                browser_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if self._needs_browser_for_apply(job)]
+                handoff_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if not self._needs_browser_for_apply(job)]
+                exec_idx = 0
 
-            browser_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if self._needs_browser_for_apply(job)]
-            handoff_items = [(app, job, pdf_path) for app, job, pdf_path in prepared if not self._needs_browser_for_apply(job)]
+                if handoff_items and not browser_items:
+                    self._enrich_handoff_jobs(session, handoff_items)
+                    for app, job, pdf_path in handoff_items:
+                        exec_idx += 1
+                        results["processed"] += 1
+                        outcome = self._direct_handoff_outcome(job)
+                        self._persist_apply_outcome(
+                            session, app, job, outcome, pdf_path, results, batch_tag=_tag_for(exec_idx)
+                        )
 
-            if handoff_items and not browser_items:
-                self._enrich_handoff_jobs(session, handoff_items)
-                for app, job, pdf_path in handoff_items:
-                    results["processed"] += 1
-                    outcome = self._direct_handoff_outcome(job)
-                    self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+                if browser_items:
+                    from playwright.sync_api import sync_playwright
 
-            if browser_items:
-                from playwright.sync_api import sync_playwright
+                    with sync_playwright() as pw:
+                        context = self.browser_mgr.launch_persistent_context(pw)
+                        page = context.pages[0] if context.pages else context.new_page()
+                        self.browser_mgr.apply_stealth_to_page(page)
 
-                with sync_playwright() as pw:
-                    context = self.browser_mgr.launch_persistent_context(pw)
-                    page = context.pages[0] if context.pages else context.new_page()
-                    self.browser_mgr.apply_stealth_to_page(page)
+                        try:
+                            if handoff_items:
+                                self._enrich_handoff_jobs(session, handoff_items, page=page)
+                                for app, job, pdf_path in handoff_items:
+                                    exec_idx += 1
+                                    results["processed"] += 1
+                                    outcome = self._direct_handoff_outcome(job)
+                                    self._persist_apply_outcome(
+                                        session, app, job, outcome, pdf_path, results, batch_tag=_tag_for(exec_idx)
+                                    )
 
-                    try:
-                        if handoff_items:
-                            self._enrich_handoff_jobs(session, handoff_items, page=page)
-                            for app, job, pdf_path in handoff_items:
+                            for app, job, pdf_path in browser_items:
+                                exec_idx += 1
                                 results["processed"] += 1
-                                outcome = self._direct_handoff_outcome(job)
-                                self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
+                                logger.info(f"Applying via Playwright: {job.company} - {job.title} [{job.platform}]")
+                                outcome = self._run_platform_apply(page, job, pdf_path, auto_submit=should_auto_submit)
+                                self._persist_apply_outcome(
+                                    session, app, job, outcome, pdf_path, results, batch_tag=_tag_for(exec_idx)
+                                )
+                                self.browser_mgr.human_delay(4.0, 7.0)
+                        finally:
+                            context.close()
 
-                        for app, job, pdf_path in browser_items:
-                            results["processed"] += 1
-                            logger.info(f"Applying via Playwright: {job.company} - {job.title} [{job.platform}]")
-                            outcome = self._run_platform_apply(page, job, pdf_path, auto_submit=should_auto_submit)
-                            self._persist_apply_outcome(session, app, job, outcome, pdf_path, results)
-                            self.browser_mgr.human_delay(4.0, 7.0)
-                    finally:
-                        context.close()
+            batch_state[scope_key] = 0 if rem_after == 0 else current_batch
+            self._save_batch_state(batch_state)
+            results["batch_info"] = {
+                "scope": scope_key,
+                "batch_number": current_batch,
+                "total_batches": total_batches,
+                "batches_done": current_batch,
+                "batches_remaining": rem_batches,
+                "batch_items": batch_item_count,
+                "queue_remaining": rem_after,
+                "batch_size": batch_size,
+            }
 
         return results
 

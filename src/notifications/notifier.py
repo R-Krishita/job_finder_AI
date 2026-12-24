@@ -135,8 +135,9 @@ class NotificationDispatcher:
         if screenshot_path and Path(screenshot_path).is_file():
             if len(text) <= 1020:
                 return self.send_telegram_photo(screenshot_path, text, reply_markup=reply_markup, channel=channel)
-            first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "📸 Preview")
-            self.send_telegram_photo(screenshot_path, f"📸 {first_line[:950]}", channel=channel)
+            hdr_lines = [ln.strip() for ln in text.splitlines() if ln.strip()][:2]
+            short_cap = " | ".join(hdr_lines)[:950] if hdr_lines else "Preview"
+            self.send_telegram_photo(screenshot_path, f"📸 {short_cap}", channel=channel)
         return self.send_telegram_message(text[:4090], reply_markup=reply_markup, channel=channel)
 
     @staticmethod
@@ -372,12 +373,15 @@ class NotificationDispatcher:
         app: Application,
         screenshot_path: Optional[str] = None,
         reason: Optional[str] = None,
+        batch_tag: Optional[str] = None,
     ) -> None:
-        """Notify user via Console + Telegram with Experience Required & JD before submission."""
+        """Notify user via Console + Telegram with Batch Counter, Experience Required & JD before submission."""
         _, jd_console, jd_tg = self._build_jd_review_block(job, max_jd_chars=1200)
+        batch_console = f"[bold magenta]📦 {batch_tag}[/bold magenta]\n" if batch_tag else ""
+        batch_tg = f"📦 <b>{_e(batch_tag)}</b>\n" if batch_tag else ""
         console.print(
             Panel.fit(
-                f"[bold cyan]APPLICATION REVIEW REQUIRED (ID #{app.id})[/bold cyan]\n"
+                f"{batch_console}[bold cyan]APPLICATION REVIEW REQUIRED (ID #{app.id})[/bold cyan]\n"
                 f"[bold]Company:[/bold] {job.company} | [bold]Role:[/bold] {job.title}\n"
                 f"[bold]Location:[/bold] {job.location} ({job.work_mode})\n"
                 f"[bold]Platform:[/bold] {job.platform.upper()} | [bold]Fit Score:[/bold] {app.fit_score}%\n"
@@ -401,7 +405,7 @@ class NotificationDispatcher:
             ]
         }
         caption = (
-            f"📝 <b>APPLICATION READY FOR APPROVAL (#{app.id})</b>\n\n"
+            f"{batch_tg}📝 <b>APPLICATION READY FOR APPROVAL (#{app.id})</b>\n\n"
             f"🏢 <b>Company:</b> {_e(job.company)}\n"
             f"💼 <b>Role:</b> {_e(job.title)}\n"
             f"📍 <b>Location:</b> {_e(job.location)} ({_e(job.work_mode)})\n"
@@ -418,11 +422,14 @@ class NotificationDispatcher:
         job: Job,
         app: Application,
         screenshot_path: Optional[str] = None,
+        batch_tag: Optional[str] = None,
     ) -> None:
         """Notify user when an application has been submitted."""
+        batch_console = f"[bold magenta]📦 {batch_tag}[/bold magenta]\n" if batch_tag else ""
+        batch_tg = f"📦 <b>{_e(batch_tag)}</b>\n" if batch_tag else ""
         console.print(
             Panel.fit(
-                f"[bold green]✓ APPLICATION SUBMITTED (#{app.id})[/bold green]\n"
+                f"{batch_console}[bold green]✓ APPLICATION SUBMITTED (#{app.id})[/bold green]\n"
                 f"[bold]Company:[/bold] {job.company} | [bold]Role:[/bold] {job.title}\n"
                 f"[bold]Location:[/bold] {job.location} ({job.work_mode})\n"
                 f"[bold]Platform:[/bold] {job.platform.upper()} | [bold]Fit Score:[/bold] {app.fit_score}%",
@@ -430,7 +437,7 @@ class NotificationDispatcher:
             )
         )
         caption = (
-            f"✅ <b>APPLIED SUCCESSFULLY (#{app.id})</b>\n\n"
+            f"{batch_tg}✅ <b>APPLIED SUCCESSFULLY (#{app.id})</b>\n\n"
             f"🏢 <b>Company:</b> {_e(job.company)}\n"
             f"💼 <b>Role:</b> {_e(job.title)}\n"
             f"📍 <b>Location:</b> {_e(job.location)} ({_e(job.work_mode)})\n"
@@ -445,12 +452,15 @@ class NotificationDispatcher:
         reason: str,
         screenshot_path: Optional[str] = None,
         hr_phone: Optional[str] = None,
+        batch_tag: Optional[str] = None,
     ) -> None:
-        """Notify user with Experience Required, JD preview, Location & Fit when manual apply/review is needed."""
+        """Notify user with Batch Counter, Experience Required, JD preview, Location & Fit when manual apply/review is needed."""
         _, jd_console, jd_tg = self._build_jd_review_block(job, max_jd_chars=1200)
+        batch_console = f"[bold magenta]📦 {batch_tag}[/bold magenta]\n" if batch_tag else ""
+        batch_tg = f"📦 <b>{_e(batch_tag)}</b>\n" if batch_tag else ""
         console.print(
             Panel.fit(
-                f"[bold yellow]⚠ ACTION NEEDED (#{app.id})[/bold yellow]\n"
+                f"{batch_console}[bold yellow]⚠ ACTION NEEDED (#{app.id})[/bold yellow]\n"
                 f"[bold]Company:[/bold] {job.company} | [bold]Role:[/bold] {job.title}\n"
                 f"[bold]Location:[/bold] {job.location} ({job.work_mode}) | [bold]Fit:[/bold] {app.fit_score}%\n"
                 f"[bold]Reason:[/bold] {reason}"
@@ -469,7 +479,7 @@ class NotificationDispatcher:
         ])
         markup = {"inline_keyboard": rows}
         caption = (
-            f"⚠️ <b>MANUAL ACTION NEEDED (#{app.id})</b>\n\n"
+            f"{batch_tg}⚠️ <b>MANUAL ACTION NEEDED (#{app.id})</b>\n\n"
             f"🏢 <b>Company:</b> {_e(job.company)}\n"
             f"💼 <b>Role:</b> {_e(job.title)}\n"
             f"📍 <b>Location:</b> {_e(job.location)} ({_e(job.work_mode)})\n"
@@ -488,8 +498,9 @@ class NotificationDispatcher:
         questions: list,
         screenshot_path: Optional[str] = None,
         reason: Optional[str] = None,
+        batch_tag: Optional[str] = None,
     ) -> None:
-        """Send numbered screening questions (plus any validation/fill errors) to Telegram."""
+        """Send numbered screening questions (plus batch progress & validation/fill errors) to Telegram."""
         console_lines = []
         tg_lines = []
         has_errors = False
@@ -507,9 +518,11 @@ class NotificationDispatcher:
 
         q_block = "\n".join(console_lines)
         reason_banner = f"\n[bold red]Details:[/bold red] {reason}\n" if reason else "\n"
+        batch_console = f"[bold magenta]📦 {batch_tag}[/bold magenta]\n" if batch_tag else ""
+        batch_tg = f"📦 <b>{_e(batch_tag)}</b>\n" if batch_tag else ""
         console.print(
             Panel.fit(
-                f"[bold yellow]❓ ANSWERS NEEDED (#{app.id})[/bold yellow]\n"
+                f"{batch_console}[bold yellow]❓ ANSWERS NEEDED (#{app.id})[/bold yellow]\n"
                 f"[bold]Company:[/bold] {job.company} | [bold]Role:[/bold] {job.title}\n"
                 f"[bold]Location:[/bold] {job.location}{reason_banner}\n"
                 f"{q_block}\n\n"
@@ -531,7 +544,7 @@ class NotificationDispatcher:
         exp_req = (job.experience_required or "").strip() or extract_experience_required(job.description, job.title)
         exp_line = f"\n🎓 <b>Experience Required:</b> {_e(exp_req)}" if exp_req else ""
         msg = (
-            f"❓ <b>QUESTIONS NEEDED FOR #{app.id}</b>\n\n"
+            f"{batch_tg}❓ <b>QUESTIONS NEEDED FOR #{app.id}</b>\n\n"
             f"🏢 <b>Company:</b> {_e(job.company)}\n"
             f"💼 <b>Role:</b> {_e(job.title)}\n"
             f"📍 <b>Location:</b> {_e(job.location)} ({_e(job.work_mode)}){exp_line}{reason_tg}\n\n"
