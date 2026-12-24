@@ -253,11 +253,9 @@ class NotificationDispatcher:
         if not header:
             return
         role_clean = (role or "").strip()
-        role_line = (
-            f"\n💼 <b>Role:</b> {_e(role_clean)}"
-            if role_clean and role_clean.lower() not in ("role", "role title", "n/a", "null", "unknown")
-            else ""
-        )
+        if role_clean.lower() in ("role", "role title", "n/a", "null", "unknown", "unspecified"):
+            role_clean = ""
+        role_line = f"\n💼 <b>Role:</b> {_e(role_clean)}" if role_clean else ""
         link_line = f"\n🔗 <b>Link:</b> {_e(link)}" if link else ""
         msg = (
             f"{header}\n\n"
