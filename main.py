@@ -512,8 +512,12 @@ def _run_telegram_service(
     default_batch: int = 5,
     auto_submit: Optional[bool] = None,
     default_platforms: Optional[List[str]] = None,
-) -> None:
-    """Run dual Telegram bots (interactive approvals, edits, forms) + periodic IMAP, reminders, and optional hunts."""
+    auto_reload: bool = False,
+) -> bool:
+    """
+    Run Telegram bots (interactive approvals, edits, forms) + periodic IMAP, reminders, and optional hunts.
+    Returns True when stopping specifically for an auto-reload code/config restart.
+    """
     if not settings.TELEGRAM_BOT_TOKEN:
         console.print("[red]TELEGRAM_BOT_TOKEN is not set in .env.[/red]")
         raise typer.Exit(code=1)
@@ -1411,19 +1415,24 @@ def _run_telegram_service(
         hunt_note = (
             f" + hunt every {hunt_interval_hours:g}h" if (hunt_fn and hunt_interval_hours > 0) else ""
         )
+        reload_note = " + auto-reload" if auto_reload else ""
         console.print(
             f"[bold green]Telegram interactive listener running ({len(apps)} bot(s)"
             + (f" + monitor every {settings.CHECK_EMAIL_INTERVAL_MINUTES}m" if monitor else "")
             + hunt_note
+            + reload_note
             + ", Ctrl+C to stop)...[/bold green]"
         )
+
+        stop_event = asyncio.Event()
+        reload_state = {"changed": None}
 
         async def _monitor_loop():
             interval = max(60, settings.CHECK_EMAIL_INTERVAL_MINUTES * 60)
             hunt_interval_sec = hunt_interval_hours * 3600 if (hunt_fn and hunt_interval_hours > 0) else 0
             last_hunt_ts = time.monotonic()
 
-            while True:
+            while not stop_event.is_set():
                 await asyncio.to_thread(_run_periodic_cycle)
                 if hunt_interval_sec and (time.monotonic() - last_hunt_ts) >= hunt_interval_sec:
                     if not hunt_lock.locked():
@@ -1434,14 +1443,52 @@ def _run_telegram_service(
                             except Exception as e:
                                 console.print(f"[yellow]Scheduled hunt cycle note: {e}[/yellow]")
                         last_hunt_ts = time.monotonic()
-                await asyncio.sleep(interval)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=interval)
+                except asyncio.TimeoutError:
+                    pass
+
+        async def _reload_watcher_loop():
+            baseline = _collect_watch_mtimes()
+            waiting_logged = False
+            while not stop_event.is_set():
+                await asyncio.sleep(2.0)
+                current = _collect_watch_mtimes()
+                changed = next(
+                    (p for p, mt in current.items() if baseline.get(p) != mt),
+                    None,
+                )
+                if not changed and set(baseline) != set(current):
+                    changed = "project files"
+                if not changed:
+                    continue
+
+                # Debounce brief multi-file edits before restarting
+                await asyncio.sleep(1.5)
+                if apply_lock.locked() or hunt_lock.locked():
+                    if not waiting_logged:
+                        console.print(
+                            f"[yellow]🔄 Update detected ({changed}); waiting for active batch/hunt to finish before restarting...[/yellow]"
+                        )
+                        waiting_logged = True
+                    continue
+
+                reload_state["changed"] = changed
+                console.print(
+                    f"[bold cyan]🔄 Update detected ({changed}) — cleanly restarting session...[/bold cyan]"
+                )
+                stop_event.set()
+                return
 
         mon_task = asyncio.create_task(_monitor_loop()) if (monitor or (hunt_fn and hunt_interval_hours > 0)) else None
+        watch_task = asyncio.create_task(_reload_watcher_loop()) if auto_reload else None
         try:
-            await asyncio.Event().wait()
+            await stop_event.wait()
         finally:
             if mon_task:
                 mon_task.cancel()
+            if watch_task:
+                watch_task.cancel()
             for bot_app in apps:
                 try:
                     if bot_app.updater and bot_app.updater.running:
@@ -1457,20 +1504,126 @@ def _run_telegram_service(
                     await bot_app.shutdown()
                 except Exception:
                     pass
+        return bool(reload_state["changed"])
 
     try:
-        asyncio.run(_run_all())
+        return bool(asyncio.run(_run_all()))
     except KeyboardInterrupt:
         console.print("[yellow]Stopping Telegram & monitor service...[/yellow]")
+        return False
+
+
+_RELOAD_EXIT_CODE = 75
+
+
+def _collect_watch_mtimes() -> dict[str, int]:
+    """Collect modification timestamps (mtime_ns) for main.py, .env, config files, and src modules."""
+    from pathlib import Path
+
+    mtimes: dict[str, int] = {}
+    for single in (Path("main.py"), Path(".env")):
+        try:
+            if single.is_file():
+                mtimes[str(single)] = single.stat().st_mtime_ns
+        except Exception:
+            pass
+    for root, patterns in ((Path("config"), ("*.py", "*.yaml", "*.yml")), (Path("src"), ("*.py",))):
+        if not root.is_dir():
+            continue
+        for pat in patterns:
+            for p in root.rglob(pat):
+                if "__pycache__" in p.parts:
+                    continue
+                try:
+                    mtimes[str(p)] = p.stat().st_mtime_ns
+                except Exception:
+                    pass
+    return mtimes
+
+
+def _run_with_auto_reload() -> None:
+    """Run the requested CLI command under a lightweight supervisor that restarts on exit code 75."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    baseline_file = Path("storage/session_baseline.json")
+    baseline_file.unlink(missing_ok=True)
+    env = os.environ.copy()
+    env["JOB_FINDER_SUPERVISED"] = "1"
+    restarted = False
+
+    try:
+        while True:
+            args = [sys.executable] + list(sys.argv)
+            if restarted and "autopilot" in args and "--no-hunt" not in args:
+                args.append("--no-hunt")
+            proc = subprocess.Popen(args, env=env)
+            while True:
+                try:
+                    rc = proc.wait()
+                    break
+                except KeyboardInterrupt:
+                    # Wait for child receiving the same console Ctrl+C to finish printing wrap-up
+                    try:
+                        rc = proc.wait(timeout=15)
+                    except Exception:
+                        rc = 0
+                    break
+            if rc == _RELOAD_EXIT_CODE:
+                restarted = True
+                continue
+            raise typer.Exit(code=rc)
+    finally:
+        baseline_file.unlink(missing_ok=True)
+
+
+def _load_or_init_session_baseline() -> dict:
+    """Reuse initial session baseline across auto-reload restarts, or capture a fresh baseline."""
+    import json
+    import os
+    from datetime import datetime
+    from pathlib import Path
+
+    baseline_file = Path("storage/session_baseline.json")
+    if os.environ.get("JOB_FINDER_SUPERVISED") == "1" and baseline_file.is_file():
+        try:
+            raw = json.loads(baseline_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("captured_at"):
+                raw["captured_at"] = datetime.fromisoformat(raw["captured_at"])
+                return raw
+        except Exception:
+            pass
+
+    snap = _snapshot_tracker_counts()
+    try:
+        baseline_file.parent.mkdir(parents=True, exist_ok=True)
+        ser = dict(snap)
+        if ser.get("captured_at"):
+            ser["captured_at"] = ser["captured_at"].isoformat()
+        baseline_file.write_text(json.dumps(ser), encoding="utf-8")
+    except Exception:
+        pass
+    return snap
 
 
 @app.command()
 def telegram_bot(
     monitor: bool = typer.Option(True, "--monitor/--no-monitor", help="Also run periodic Gmail IMAP + reminder checks"),
+    reload: bool = typer.Option(True, "--reload/--no-reload", help="Auto-restart seamlessly when code, .env, or profile.yaml updates"),
 ):
     """Run interactive Telegram bot listener (approvals, forms, edits, replies) + optional monitor loop."""
+    import os
+
+    if reload and os.environ.get("JOB_FINDER_SUPERVISED") != "1":
+        _run_with_auto_reload()
+        return
+
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
-    _run_telegram_service(profile, monitor=monitor)
+    reloading = _run_telegram_service(profile, monitor=monitor, auto_reload=reload)
+    if reloading:
+        raise typer.Exit(code=_RELOAD_EXIT_CODE)
 
 
 def _snapshot_tracker_counts() -> dict:
@@ -1506,8 +1659,11 @@ def _report_autopilot_shutdown_summary(
     emails_delta = max(0, end["cold_sent"] - start_snap.get("cold_sent", 0))
 
     session_apps: list[str] = []
-    if start_ts is not None:
-        with Session(engine) as s:
+    awaiting_apps_list: list[str] = []
+    awaiting_emails_list: list[str] = []
+
+    with Session(engine) as s:
+        if start_ts is not None:
             rows = s.exec(
                 select(Application, Job)
                 .join(Job)
@@ -1519,6 +1675,28 @@ def _report_autopilot_shutdown_summary(
                 if upd_naive and upd_naive >= start_ts:
                     session_apps.append(f"{j.company} — {j.title} ({j.location})")
 
+        awaiting_rows = s.exec(
+            select(Application, Job)
+            .join(Job)
+            .where(Application.status == ApplicationStatus.AWAITING_APPROVAL)
+            .order_by(Application.fit_score.desc(), Application.id.asc())
+        ).all()
+        for a, j in awaiting_rows:
+            note_short = ((a.notes or "").strip().splitlines()[0])[:70]
+            note_txt = f" — {note_short}" if note_short else ""
+            awaiting_apps_list.append(
+                f"#{a.id} {j.company} — {j.title} [{(j.platform or '').upper()} | {j.location}]{note_txt}"
+            )
+
+        out_rows = s.exec(
+            select(ColdOutreach, Job)
+            .join(Job)
+            .where(ColdOutreach.status == OutreachStatus.AWAITING_APPROVAL)
+            .order_by(ColdOutreach.id.asc())
+        ).all()
+        for o, j in out_rows:
+            awaiting_emails_list.append(f"Mail #{o.id}: {j.company} ({j.title}) -> {o.recipient_email}")
+
     sent_this_session = max(apps_delta, len(session_apps)) if apps_delta > 0 else len(session_apps)
     summary = {
         "applications_sent_session": sent_this_session,
@@ -1528,15 +1706,21 @@ def _report_autopilot_shutdown_summary(
         "remaining_queued": end["queued"],
         "awaiting_approval": end["awaiting_approval"],
         "session_apps": session_apps,
+        "awaiting_apps": awaiting_apps_list,
+        "awaiting_emails": awaiting_emails_list,
     }
 
     list_block = "\n".join(f"  • {item}" for item in session_apps[:15])
+    awaiting_block = "\n".join(f"  • {item}" for item in awaiting_apps_list[:15])
+    email_block = "\n".join(f"  • {item}" for item in awaiting_emails_list[:10])
     console.print(
         Panel.fit(
             f"[bold green]Applications sent this session:[/bold green] {sent_this_session}\n"
             f"[bold cyan]Cold emails sent this session:[/bold cyan] {emails_delta}\n"
             f"[bold]Total submitted overall:[/bold] {end['submitted']} | [bold]Remaining in queue:[/bold] {end['queued']} | [bold]Awaiting approval:[/bold] {end['awaiting_approval']}"
-            + (f"\n\n[bold]Submitted during this run:[/bold]\n{list_block}" if list_block else ""),
+            + (f"\n\n[bold]Submitted during this run:[/bold]\n{list_block}" if list_block else "")
+            + (f"\n\n[bold yellow]Approvals still pending ({len(awaiting_apps_list)}):[/bold yellow]\n{awaiting_block}" if awaiting_block else "")
+            + (f"\n\n[bold magenta]Cold email drafts awaiting approval ({len(awaiting_emails_list)}):[/bold magenta]\n{email_block}" if email_block else ""),
             title="[bold cyan]📊 Autopilot Session Wrap-Up[/bold cyan]",
             border_style="cyan",
         )
@@ -1556,7 +1740,15 @@ def _report_autopilot_shutdown_summary(
             tg_lines.append("")
             tg_lines.append("<b>Submitted this session:</b>")
             tg_lines.extend(f"• {html.escape(item)}" for item in session_apps[:12])
-        NotificationDispatcher().send_telegram_message("\n".join(tg_lines), channel="jobs")
+        if awaiting_apps_list:
+            tg_lines.append("")
+            tg_lines.append(f"⏳ <b>Approvals Left ({len(awaiting_apps_list)}):</b>")
+            tg_lines.extend(f"• {html.escape(item)}" for item in awaiting_apps_list[:12])
+        if awaiting_emails_list:
+            tg_lines.append("")
+            tg_lines.append(f"✉️ <b>Cold Emails Left to Approve ({len(awaiting_emails_list)}):</b>")
+            tg_lines.extend(f"• {html.escape(item)}" for item in awaiting_emails_list[:8])
+        NotificationDispatcher().send_telegram_message("\n".join(tg_lines)[:4090], channel="jobs")
 
     return summary
 
@@ -1569,10 +1761,18 @@ def autopilot(
     auto: bool = typer.Option(False, help="Auto-submit applications without pausing for review"),
     no_hunt: bool = typer.Option(False, "--no-hunt", help="Skip initial discovery/apply hunt and start monitor immediately"),
     platform: Optional[List[str]] = typer.Option(None, "--platform", "-p", help="Filter batch applies by portal(s), e.g. -p indeed -p linkedin"),
+    reload: bool = typer.Option(True, "--reload/--no-reload", help="Auto-restart seamlessly when code, .env, or profile.yaml updates"),
 ):
     """MASTER COMMAND: Run discover -> evaluate -> apply -> outreach, then continuously monitor Gmail, reminders & Telegram bots."""
+    import os
+    from pathlib import Path
+
+    if reload and os.environ.get("JOB_FINDER_SUPERVISED") != "1":
+        _run_with_auto_reload()
+        return
+
     profile = CandidateProfile.load_from_yaml("config/profile.yaml")
-    start_snap = _snapshot_tracker_counts()
+    start_snap = _load_or_init_session_baseline()
     console.print(
         f"[bold cyan]🚀 Starting Job Finder AI Autopilot...[/bold cyan] "
         f"[dim](Baseline: {start_snap['submitted']} submitted, {start_snap['queued']} queued, {start_snap['cold_sent']} cold emails sent)[/dim]"
@@ -1581,13 +1781,14 @@ def autopilot(
     def _hunt(notify_telegram: bool = True):
         return _run_hunt_pipeline(profile, limit=limit, batch=batch, auto=auto, platforms=platform, notify_telegram=notify_telegram)
 
+    reloading = False
     try:
         if not no_hunt:
             console.print("[bold blue]Running startup hunt cycle (discover -> evaluate -> apply -> outreach)...[/bold blue]")
             res = _hunt()
             console.print(f"[bold green]Startup hunt complete:[/bold green] {res}")
 
-        _run_telegram_service(
+        reloading = _run_telegram_service(
             profile,
             monitor=True,
             hunt_fn=_hunt,
@@ -1595,11 +1796,17 @@ def autopilot(
             default_batch=batch,
             auto_submit=True if auto else None,
             default_platforms=platform,
+            auto_reload=reload,
         )
     except KeyboardInterrupt:
         pass
     finally:
-        _report_autopilot_shutdown_summary(start_snap, notify_telegram=True)
+        if not reloading:
+            Path("storage/session_baseline.json").unlink(missing_ok=True)
+            _report_autopilot_shutdown_summary(start_snap, notify_telegram=True)
+
+    if reloading:
+        raise typer.Exit(code=_RELOAD_EXIT_CODE)
 
 
 def _dispatch_email_notifications(notifier: NotificationDispatcher, summary: dict) -> None:
