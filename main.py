@@ -740,6 +740,12 @@ def _run_telegram_service(
                         if enrich_job_for_review(job_rec, fetch_if_thin=True):
                             s.add(job_rec)
                             s.commit()
+                        resolved_pdf = orchestrator._resolve_tailored_resume(job_rec, app_rec.tailored_resume_path)
+                        if resolved_pdf and resolved_pdf != app_rec.tailored_resume_path:
+                            app_rec.tailored_resume_path = resolved_pdf
+                            s.add(app_rec)
+                            s.commit()
+                        tailored_doc = resolved_pdf if orchestrator._is_tailored_pdf(resolved_pdf) else None
                         notes_low = (app_rec.notes or "").lower()
                         is_external = any(
                             k in notes_low
@@ -763,9 +769,15 @@ def _run_telegram_service(
                                 job_rec,
                                 app_rec,
                                 reason=app_rec.notes or "External company application.",
+                                resume_path=tailored_doc,
                             )
                         else:
-                            notifier.notify_review_required(job_rec, app_rec, reason=app_rec.notes or "Pending approval from /pending")
+                            notifier.notify_review_required(
+                                job_rec,
+                                app_rec,
+                                reason=app_rec.notes or "Pending approval from /pending",
+                                resume_path=tailored_doc,
+                            )
                         sent_apps += 1
 
                 pending_emails = s.exec(

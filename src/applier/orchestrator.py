@@ -203,6 +203,21 @@ class ApplicationOrchestrator:
                     return app.id
         return None
 
+    def _resolve_tailored_resume(self, job: Job, existing_path: Optional[str] = None) -> str:
+        """Ensure per-job ATS-tailored PDF is generated rather than reusing old static master filenames."""
+        if existing_path and Path(existing_path).is_file():
+            if Path(existing_path).name != "Krishita_Haresh_Ravat_Resume.pdf":
+                return existing_path
+        return self.resume_tailor.resolve_resume_pdf(job)
+
+    @staticmethod
+    def _is_tailored_pdf(resume_path: Optional[str]) -> bool:
+        return bool(
+            resume_path
+            and Path(resume_path).is_file()
+            and Path(resume_path).name != "Krishita_Haresh_Ravat_Resume.pdf"
+        )
+
     def _run_platform_apply(
         self,
         page,
@@ -215,6 +230,10 @@ class ApplicationOrchestrator:
         if not applier:
             return {"status": "FAILED", "reason": f"Unsupported platform: {job.platform}", "qa_log": {}}
 
+        if is_thin_jd(job.description):
+            enrich_job_for_review(job, page=page, fetch_if_thin=True)
+            resume_pdf_path = self.resume_tailor.resolve_resume_pdf(job, force_regenerate=True)
+
         outcome = applier.apply(
             page,
             job,
@@ -222,6 +241,7 @@ class ApplicationOrchestrator:
             auto_submit=auto_submit,
             user_answers=user_answers,
         )
+        outcome["tailored_resume_path"] = resume_pdf_path
         # Capture ONLY job description & experience header (never Easy Apply modal dropdowns)
         try:
             jd_loc = page.locator(
@@ -286,7 +306,9 @@ class ApplicationOrchestrator:
         else:
             qa_state.pop("last_errors", None)
 
-        app.tailored_resume_path = resume_pdf_path or app.tailored_resume_path
+        effective_resume = outcome.get("tailored_resume_path") or resume_pdf_path
+        app.tailored_resume_path = effective_resume or app.tailored_resume_path
+        tailored_doc = effective_resume if self._is_tailored_pdf(effective_resume) else None
         app.screening_qa_json = json.dumps(qa_state, ensure_ascii=False)
         if screenshot:
             app.submission_screenshot = screenshot
@@ -328,7 +350,9 @@ class ApplicationOrchestrator:
         elif status == "READY_FOR_SUBMIT":
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
-            self.notifier.notify_review_required(job, app, screenshot, reason, batch_tag=batch_tag)
+            self.notifier.notify_review_required(
+                job, app, screenshot, reason, batch_tag=batch_tag, resume_path=tailored_doc
+            )
         elif status == "NEEDS_ANSWERS":
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
@@ -343,7 +367,13 @@ class ApplicationOrchestrator:
             app.status = ApplicationStatus.AWAITING_APPROVAL
             results["awaiting_approval"] += 1
             self.notifier.notify_manual_action_required(
-                job, app, reason, screenshot, hr_phone=contacts.primary_phone, batch_tag=batch_tag
+                job,
+                app,
+                reason,
+                screenshot,
+                hr_phone=contacts.primary_phone,
+                batch_tag=batch_tag,
+                resume_path=tailored_doc,
             )
         else:
             app.status = ApplicationStatus.FAILED
@@ -356,13 +386,14 @@ class ApplicationOrchestrator:
                 screenshot,
                 hr_phone=contacts.primary_phone,
                 batch_tag=batch_tag,
+                resume_path=tailored_doc,
             )
 
         session.add(app)
         session.commit()
 
         # Draft cold email if HR email was discovered in JD or live page
-        outreach = self._maybe_draft_outreach_for_job(session, job, extra_text=extra_text, resume_pdf_path=resume_pdf_path)
+        outreach = self._maybe_draft_outreach_for_job(session, job, extra_text=extra_text, resume_pdf_path=effective_resume)
         if outreach:
             results["outreach_drafted"] = results.get("outreach_drafted", 0) + 1
 
@@ -530,7 +561,11 @@ class ApplicationOrchestrator:
 
             prepared: List[tuple[Application, Job, str]] = []
             for app, job in selected:
-                pdf_path = self.resume_tailor.resolve_resume_pdf(job)
+                if self._needs_browser_for_apply(job) and is_thin_jd(job.description):
+                    if enrich_job_for_review(job, fetch_if_thin=True):
+                        session.add(job)
+                        session.commit()
+                pdf_path = self.resume_tailor.resolve_resume_pdf(job) if self._needs_browser_for_apply(job) else ""
                 prepared.append((app, job, pdf_path))
 
             if not prepared:
@@ -556,9 +591,10 @@ class ApplicationOrchestrator:
 
                 if handoff_items and not browser_items:
                     self._enrich_handoff_jobs(session, handoff_items)
-                    for app, job, pdf_path in handoff_items:
+                    for app, job, _ in handoff_items:
                         exec_idx += 1
                         results["processed"] += 1
+                        pdf_path = self.resume_tailor.resolve_resume_pdf(job)
                         outcome = self._direct_handoff_outcome(job)
                         self._persist_apply_outcome(
                             session, app, job, outcome, pdf_path, results, batch_tag=_tag_for(exec_idx)
@@ -575,9 +611,10 @@ class ApplicationOrchestrator:
                         try:
                             if handoff_items:
                                 self._enrich_handoff_jobs(session, handoff_items, page=page)
-                                for app, job, pdf_path in handoff_items:
+                                for app, job, _ in handoff_items:
                                     exec_idx += 1
                                     results["processed"] += 1
+                                    pdf_path = self.resume_tailor.resolve_resume_pdf(job)
                                     outcome = self._direct_handoff_outcome(job)
                                     self._persist_apply_outcome(
                                         session, app, job, outcome, pdf_path, results, batch_tag=_tag_for(exec_idx)
@@ -634,7 +671,7 @@ class ApplicationOrchestrator:
                 job = session.get(Job, app.job_id)
                 if not job:
                     continue
-                pdf_path = app.tailored_resume_path or self.resume_tailor.resolve_resume_pdf(job)
+                pdf_path = self._resolve_tailored_resume(job, app.tailored_resume_path)
                 user_answers = self._load_qa_state(app).get("user_answers") or {}
                 prepared.append((app, job, pdf_path, user_answers))
 

@@ -374,6 +374,7 @@ class NotificationDispatcher:
         screenshot_path: Optional[str] = None,
         reason: Optional[str] = None,
         batch_tag: Optional[str] = None,
+        resume_path: Optional[str] = None,
     ) -> None:
         """Notify user via Console + Telegram with Batch Counter, Experience Required & JD before submission."""
         _, jd_console, jd_tg = self._build_jd_review_block(job, max_jd_chars=1200)
@@ -416,6 +417,11 @@ class NotificationDispatcher:
             f"Tap <b>Approve & Submit</b>, or if you applied/declined on the site tap <b>Already Submitted</b> / <b>Drop</b>."
         )
         self._deliver_with_optional_photo(caption, screenshot_path, reply_markup=markup)
+        if resume_path and Path(resume_path).is_file():
+            self.send_telegram_document(
+                resume_path,
+                caption=f"📄 ATS-Tailored Resume (#{app.id} — {_e(job.company)})",
+            )
 
     def notify_application_submitted(
         self,
@@ -453,6 +459,7 @@ class NotificationDispatcher:
         screenshot_path: Optional[str] = None,
         hr_phone: Optional[str] = None,
         batch_tag: Optional[str] = None,
+        resume_path: Optional[str] = None,
     ) -> None:
         """Notify user with Batch Counter, Experience Required, JD preview, Location & Fit when manual apply/review is needed."""
         _, jd_console, jd_tg = self._build_jd_review_block(job, max_jd_chars=1200)
@@ -490,6 +497,11 @@ class NotificationDispatcher:
             f"Tap <b>🔗 Visit Job Page</b> to check manually, then tap <b>✅ Submitted</b> or <b>🗑️ Drop</b>."
         )
         self._deliver_with_optional_photo(caption, screenshot_path, reply_markup=markup)
+        if resume_path and Path(resume_path).is_file():
+            self.send_telegram_document(
+                resume_path,
+                caption=f"📄 ATS-Tailored Resume (#{app.id} — {_e(job.company)})",
+            )
 
     def notify_questions_required(
         self,

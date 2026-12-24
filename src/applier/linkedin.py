@@ -35,9 +35,11 @@ class LinkedInApplier:
         """Navigate to LinkedIn job, fill Easy Apply steps, and pause for approval or questions."""
         qa_log: Dict[str, Any] = {}
         try:
-            logger.info(f"Navigating to LinkedIn job: {job.job_url}")
-            page.goto(job.job_url, timeout=30000, wait_until="domcontentloaded")
-            self.browser_mgr.human_delay(2.0, 4.0)
+            target_base = job.job_url.split("?")[0].rstrip("/")
+            if not (page.url or "").split("?")[0].rstrip("/").startswith(target_base):
+                logger.info(f"Navigating to LinkedIn job: {job.job_url}")
+                page.goto(job.job_url, timeout=30000, wait_until="domcontentloaded")
+                self.browser_mgr.human_delay(2.0, 4.0)
 
             gate = detect_human_gate(page)
             if gate:

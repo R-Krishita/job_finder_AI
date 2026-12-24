@@ -35,9 +35,12 @@ class IndeedApplier:
         """Navigate to Indeed job, handle Indeed Apply flow, and pause for approval or questions."""
         qa_log: Dict[str, Any] = {}
         try:
-            logger.info(f"Navigating to Indeed job: {job.job_url}")
-            page.goto(job.job_url, timeout=30000, wait_until="domcontentloaded")
-            self.browser_mgr.human_delay(2.0, 4.0)
+            cur_url = (page.url or "").lower()
+            target_key = job.job_url.split("jk=")[-1].split("&")[0].lower() if "jk=" in job.job_url else job.job_url.split("?")[0].rstrip("/").lower()
+            if not target_key or target_key not in cur_url:
+                logger.info(f"Navigating to Indeed job: {job.job_url}")
+                page.goto(job.job_url, timeout=30000, wait_until="domcontentloaded")
+                self.browser_mgr.human_delay(2.0, 4.0)
 
             gate = detect_human_gate(page)
             if gate:
